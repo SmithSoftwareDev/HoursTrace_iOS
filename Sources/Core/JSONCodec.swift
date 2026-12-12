@@ -17,12 +17,24 @@ public enum JSONCodec {
         try validateSize(data)
         let decoder = JSONDecoder()
         let format = try decoder.decode(BackupFormat.self, from: data)
+        try checkFields(in: data, schema: format.schemaVersion)
         let document: TimesheetDocument
         switch format.schemaVersion {
         case TimesheetDocument.currentSchemaVersion:
             document = try decoder.decode(TimesheetDocument.self, from: data)
         case 1:
-            decoder.dateDecodingStrategy = .iso8601
+            decoder.dateDecodingStrategy = .custom { decoder in
+                let text = try decoder.singleValueContainer().decode(String.self)
+                // Native v1 encodes whole seconds. Foundation alone normalizes bad
+                // dates and accepts extra text following the UTC offset.
+                let pattern = #"^[0-9]{4}-[0-9]{2}-[0-9]{2}T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])\z"#
+                guard text.range(of: pattern, options: .regularExpression) != nil,
+                      let date = try? Date.ISO8601FormatStyle().parse(text) else {
+                    throw TimesheetError.invalid("Invalid timestamp in the native backup.")
+                }
+                _ = try LedgerDay(isoDate: String(text.prefix(10)))
+                return date
+            }
             let legacy = try decoder.decode(NativeV1.self, from: data)
             document = try migrate(legacy, calendar: calendar)
         case nil:
@@ -40,6 +52,78 @@ public enum JSONCodec {
         }
         try TimeMath.validate(document)
         return document
+    }
+
+    // JSONDecoder collapses duplicate keys and can round fractional JSON numbers
+    // to Int. Inspect the original UTF-8 tokens before trusting decoded records.
+    private static func checkFields(in data: Data, schema: Int?) throws {
+        let nativeFields: Set<String> = ["shifts", "receivedCents", "unpaidBreakMinutes", "payPeriodAnchor"]
+        let currentFields: Set<String> = [
+            "dailyNotes", "transactions", "unpaidBreaks", "legacyBreakMinutes", "amountCents", "legacyShiftID"
+        ]
+        let webFields: Set<String> = ["entries", "breakMinutes", "formatVersion", "weekStartsOn", "overtimeAfterMinutes"]
+        let incompatible: Set<String>
+        switch schema {
+        case nil: incompatible = nativeFields.union(currentFields)
+        case 1: incompatible = webFields.union(currentFields)
+        default: incompatible = webFields
+        }
+        let integerFields: Set<String> = [
+            "hourlyRateCents", "amountCents", "receivedCents", "legacyBreakMinutes", "unpaidBreakMinutes",
+            "breakMinutes", "schemaVersion", "formatVersion", "version", "weekStartsOn", "overtimeAfterMinutes"
+        ]
+        try data.withUnsafeBytes { buffer in
+            let bytes = buffer.bindMemory(to: UInt8.self)
+            let quote = UInt8(ascii: "\"")
+            let whitespace = " \t\r\n".utf8
+            var objects: [Set<String>] = []
+            var index = 0
+            func skipWhitespace() {
+                while index < bytes.count && whitespace.contains(bytes[index]) { index += 1 }
+            }
+            while index < bytes.count {
+                let token = bytes[index]
+                index += 1
+                switch token {
+                case 0: throw TimesheetError.invalid("Use a UTF-8 JSON backup.")
+                case UInt8(ascii: "{"): objects.append([])
+                case UInt8(ascii: "}"): _ = objects.popLast()
+                case quote: // Quoted string. Only a following colon makes it a field name.
+                    let start = index
+                    var escaped = false
+                    while index < bytes.count && bytes[index] != quote {
+                        if bytes[index] == UInt8(ascii: "\\") {
+                            escaped = true
+                            index += 1
+                        }
+                        index += 1
+                    }
+                    let end = index
+                    index += 1
+                    skipWhitespace()
+                    guard index < bytes.count, bytes[index] == UInt8(ascii: ":"), !objects.isEmpty else { continue }
+                    let key = escaped
+                        ? try JSONDecoder().decode(String.self, from: Data(bytes[(start - 1)...end]))
+                        : String(decoding: bytes[start..<end], as: UTF8.self)
+                    guard objects[objects.count - 1].insert(key).inserted else {
+                        throw TimesheetError.invalid("A backup object contains a duplicate field.")
+                    }
+                    guard !incompatible.contains(key) else {
+                        throw TimesheetError.invalid("The backup mixes incompatible ledger formats.")
+                    }
+                    if integerFields.contains(key) {
+                        index += 1
+                        skipWhitespace()
+                        if index < bytes.count && bytes[index] == UInt8(ascii: "-") { index += 1 }
+                        while index < bytes.count && (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(bytes[index]) { index += 1 }
+                        if index < bytes.count && ".Ee".utf8.contains(bytes[index]) {
+                            throw TimesheetError.invalid("Use whole numbers for cents, minutes and version fields.")
+                        }
+                    }
+                default: continue
+                }
+            }
+        }
     }
 
     private static func validateSize(_ data: Data) throws {
@@ -121,14 +205,11 @@ private struct BackupFormat: Decodable {
     let formatVersion: Int?
     let version: Int?
 
-    private enum CodingKeys: String, CodingKey { case schemaVersion, app, formatVersion, version, dailyNotes, transactions }
+    private enum CodingKeys: String, CodingKey { case schemaVersion, app, formatVersion, version }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = values.contains(.schemaVersion) ? try values.decode(Int.self, forKey: .schemaVersion) : nil
-        if schemaVersion == 1 && (values.contains(.dailyNotes) || values.contains(.transactions)) {
-            throw TimesheetError.invalid("A legacy backup contains current ledger fields.")
-        }
         app = try values.decodeIfPresent(String.self, forKey: .app)
         formatVersion = try values.decodeIfPresent(Int.self, forKey: .formatVersion)
         version = try values.decodeIfPresent(Int.self, forKey: .version)

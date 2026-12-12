@@ -17,8 +17,12 @@ extension TimeMath {
             return (cents < 0 ? "-" : "") + "\(absolute / 100).\(String(format: "%02d", absolute % 100))"
         }
         func safeText(_ value: String) -> String {
-            let first = value.trimmingCharacters(in: .whitespacesAndNewlines).first
-            return first.map { "=+-@".contains($0) } == true ? "'" + value : value
+            let first = value.unicodeScalars.first {
+                !$0.properties.isWhitespace && !$0.properties.isDefaultIgnorableCodePoint &&
+                    $0.properties.generalCategory != .control
+            }
+            guard let first, "=+-@＝＋－＠".unicodeScalars.contains(first) else { return value }
+            return "'" + value
         }
 
         let rate = document.settings.hourlyRateCents

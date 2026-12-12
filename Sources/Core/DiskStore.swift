@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
 
 /// Local JSON persistence. Writes serialize within the process, and ordinary edits
 /// compare the current on-disk bytes before atomically replacing the working file.
@@ -13,20 +18,27 @@ public enum DiskStore {
         directory.appendingPathComponent("previous-timesheet.json")
     }
 
+    static func stagedSnapshot(in directory: URL) -> URL {
+        directory.appendingPathComponent(".pending-previous-timesheet.json")
+    }
+
     public static func previousExists(in directory: URL) -> Bool {
-        FileManager.default.fileExists(atPath: previousFile(in: directory).path)
+        FileManager.default.fileExists(atPath: previousFile(in: directory).path) ||
+            FileManager.default.fileExists(atPath: stagedSnapshot(in: directory).path)
     }
 
     public static func bootstrap(in directory: URL) throws -> (document: TimesheetDocument, bytes: Data) {
         writeLock.lock()
         defer { writeLock.unlock() }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try finishSnapshot(in: directory)
         let url = workingFile(in: directory)
         if let bytes = try readIfPresent(url) {
             return (try JSONCodec.decode(bytes), bytes)
         }
         // A missing primary with an existing snapshot requires explicit recovery.
-        guard try readIfPresent(previousFile(in: directory)) == nil else {
+        guard try readIfPresent(previousFile(in: directory)) == nil,
+              try readIfPresent(stagedSnapshot(in: directory)) == nil else {
             throw TimesheetError.invalid("The working file is missing. Recover the previous local version or restore a backup.")
         }
         let initial = TimesheetDocument()
@@ -47,6 +59,7 @@ public enum DiskStore {
         writeLock.lock()
         defer { writeLock.unlock() }
 
+        try finishSnapshot(in: directory)
         let working = workingFile(in: directory)
         let actual = try readIfPresent(working)
         if !allowReplacement {
@@ -57,17 +70,46 @@ public enum DiskStore {
                 throw TimesheetError.invalid("The working file changed outside the app. Reload it before saving.")
             }
         }
-        // Snapshot the actual working file, including edits made since it was loaded.
-        // An invalid or missing primary must never replace the previous-good snapshot.
+        guard next != actual else { return next }
+        // Keep the old recovery copy until the working file has committed. A crash
+        // on either side of that write can be resolved by comparing the two files.
+        let staged = stagedSnapshot(in: directory)
         if let actual, (try? JSONCodec.decode(actual)) != nil {
-            try actual.write(to: previousFile(in: directory), options: .atomic)
+            try actual.write(to: staged, options: .atomic)
+            guard try Data(contentsOf: working) == actual else {
+                throw TimesheetError.invalid("The working file changed while saving. Reload it before saving.")
+            }
+            try next.write(to: working, options: .atomic)
+            // The primary is committed. A deferred rename can be finished on the
+            // next load, save or recovery without replaying the user's edit.
+            _ = rename(staged.path, previousFile(in: directory).path)
+        } else {
+            guard allowReplacement else { throw TimesheetError.incompatibleBackup }
+            try next.write(to: working, options: .atomic)
         }
-        try next.write(to: working, options: .atomic)
         return next
     }
 
     public static func previousVersion(in directory: URL) throws -> TimesheetDocument {
-        try JSONCodec.decode(Data(contentsOf: previousFile(in: directory)))
+        writeLock.lock()
+        defer { writeLock.unlock() }
+        try finishSnapshot(in: directory)
+        return try JSONCodec.decode(Data(contentsOf: previousFile(in: directory)))
+    }
+
+    private static func finishSnapshot(in directory: URL) throws {
+        let staged = stagedSnapshot(in: directory)
+        guard let bytes = try readIfPresent(staged) else { return }
+        if try readIfPresent(workingFile(in: directory)) == bytes {
+            // The primary write never happened. Preserve the prior recovery copy.
+            try FileManager.default.removeItem(at: staged)
+            return
+        }
+        // A corrupt temporary copy must neither displace nor block a good snapshot.
+        guard (try? JSONCodec.decode(bytes)) != nil else { return }
+        guard rename(staged.path, previousFile(in: directory).path) == 0 else {
+            throw TimesheetError.invalid("Could not finalize the previous local version.")
+        }
     }
 
     private static func readIfPresent(_ url: URL) throws -> Data? {

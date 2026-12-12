@@ -153,7 +153,11 @@ struct ContentView: View {
     }
 
     private func moveSelected(_ component: Calendar.Component, _ amount: Int) {
-        if let next = calendar.date(byAdding: component, value: amount, to: selectedDate) { selectedDate = next }
+        if component == .day {
+            selectedDate = TimeMath.dayBoundary(amount, from: selectedDate, calendar: calendar)
+        } else if let next = calendar.date(byAdding: component, value: amount, to: selectedDate) {
+            selectedDate = next
+        }
     }
 
     private var calendarScreen: some View {
@@ -181,12 +185,14 @@ struct ContentView: View {
                         ForEach(0..<(offset + count), id: \.self) { index in
                             if index < offset {
                                 Color.clear.frame(height: 46).accessibilityHidden(true)
-                            } else if let date = calendar.date(byAdding: .day, value: index - offset, to: month.start) {
+                            } else if let date = calendarDate(index - offset + 1, in: month.start) {
                                 let slices = grouped[calendar.startOfDay(for: date)] ?? []
                                 let minutes = slices.reduce(0) { $0 + $1.workedMinutes }
                                 let hasPendingBreak = slices.contains { $0.pendingBreakMinutes > 0 }
                                 calendarCell(date, minutes: minutes, hasPendingBreak: hasPendingBreak,
                                              hasNote: noteDays.contains(LedgerDay(containing: date, calendar: calendar)))
+                            } else {
+                                Color.clear.frame(height: 46).accessibilityHidden(true)
                             }
                         }
                     }
@@ -200,6 +206,7 @@ struct ContentView: View {
                 Spacer()
                 Text(ViewFormat.money(monthReport.earnedCents)).font(.title3.bold()).foregroundStyle(Theme.accent)
             }.padding(14).background(Theme.panel, in: RoundedRectangle(cornerRadius: 12))
+            allocationNotice(monthReport)
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(formatted(selectedDate, .dateTime.weekday(.wide).month(.abbreviated).day())).font(.headline)
@@ -228,6 +235,15 @@ struct ContentView: View {
             }.buttonStyle(.bordered)
             Button("Jump to today") { selectedDate = Date() }.font(.subheadline.weight(.semibold))
         }
+    }
+
+    private func calendarDate(_ day: Int, in month: Date) -> Date? {
+        var components = calendar.dateComponents([.year, .month], from: month)
+        components.day = day
+        guard let date = calendar.date(from: components), calendar.component(.day, from: date) == day else {
+            return nil
+        }
+        return date
     }
 
     private func calendarCell(_ date: Date, minutes: Int, hasPendingBreak: Bool, hasNote: Bool) -> some View {
@@ -380,7 +396,7 @@ struct ContentView: View {
     @ViewBuilder
     private func allocationNotice(_ report: PeriodTotals) -> some View {
         if report.pendingBreakMinutes > 0 {
-            Text("Up to \(report.pendingBreakMinutes) unpaid minutes are pending because an imported break has no times. Hours and estimated wages may be higher until you enter the break times.")
+            Text("Up to \(report.pendingBreakMinutes) unpaid minutes are pending because an imported break has no times. Hours, estimated wages and the balance may be overstated until you enter the break times.")
                 .font(.footnote).foregroundStyle(Theme.secondary)
         }
         if report.hasUnresolvedOvertime {

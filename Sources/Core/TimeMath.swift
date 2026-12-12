@@ -133,10 +133,14 @@ public enum TimeMath {
         }
 
         var transactionIDs = Set<UUID>()
+        var migratedAdvances = Set<UUID>()
         for transaction in document.transactions {
             try validate(transaction.day)
             guard transactionIDs.insert(transaction.id).inserted else {
                 throw TimesheetError.invalid("The file contains duplicate transaction identifiers.")
+            }
+            if let source = transaction.legacyShiftID, !migratedAdvances.insert(source).inserted {
+                throw TimesheetError.invalid("The same shift advance appears more than once.")
             }
             guard (1...100_000_000).contains(transaction.amountCents) else {
                 throw TimesheetError.invalid("Transaction amount must be between $0.01 and $1,000,000.")
@@ -160,18 +164,27 @@ public enum TimeMath {
     /// Returns the other instant for the same local clock time during a fall-back.
     public static func alternateOccurrence(of date: Date, calendar: Calendar = .current) -> Date? {
         let calendar = calendar.ledgerCalendar
-        let day = calendar.dateInterval(of: .day, for: date)!
-        let clock = calendar.dateComponents([.hour, .minute, .second], from: date)
-        let beforeDay = day.start.addingTimeInterval(-1)
-        guard let first = calendar.nextDate(after: beforeDay, matching: clock, matchingPolicy: .strict,
-                                            repeatedTimePolicy: .first),
-              let last = calendar.nextDate(after: beforeDay, matching: clock, matchingPolicy: .strict,
-                                           repeatedTimePolicy: .last),
-              first < last, last < day.end,
-              calendar.dateComponents([.hour, .minute, .second], from: first) == clock,
-              calendar.dateComponents([.hour, .minute, .second], from: last) == clock else { return nil }
-        let distance = last.timeIntervalSince(first)
-        return date < last ? date.addingTimeInterval(distance) : date.addingTimeInterval(-distance)
+        // Foundation's repeatedTimePolicy can miss non-hour rollbacks. Try the
+        // offsets on either side and verify the full local date and clock.
+        let zone = calendar.timeZone
+        let offset = zone.secondsFromGMT(for: date)
+        let units: Set<Calendar.Component> = [.year, .month, .day, .hour, .minute, .second]
+        for distance: TimeInterval in [-86400, 86400] {
+            let otherOffset = zone.secondsFromGMT(for: date.addingTimeInterval(distance))
+            guard offset != otherOffset else { continue }
+            let other = date.addingTimeInterval(TimeInterval(offset - otherOffset))
+            if calendar.dateComponents(units, from: date) == calendar.dateComponents(units, from: other) {
+                return other
+            }
+        }
+        return nil
+    }
+
+    // Move by nominal Gregorian dates, including dates skipped by a time-zone change.
+    static func dayBoundary(_ days: Int, from date: Date, calendar: Calendar) -> Date {
+        var components = calendar.dateComponents([.year, .month, .day], from: date)
+        components.day = components.day! + days
+        return calendar.startOfDay(for: calendar.date(from: components)!)
     }
 
     public static func weekStart(containing date: Date, monday: Bool,
@@ -180,7 +193,7 @@ public enum TimeMath {
         let day = calendar.startOfDay(for: date)
         let weekday = calendar.component(.weekday, from: day)
         let difference = (weekday - (monday ? 2 : 1) + 7) % 7
-        return calendar.startOfDay(for: calendar.date(byAdding: .day, value: -difference, to: day)!)
+        return dayBoundary(-difference, from: day, calendar: calendar)
     }
 
     public static func weekTotals(_ document: TimesheetDocument, containing date: Date,
@@ -258,9 +271,9 @@ public enum ReportPeriod: String, CaseIterable, Identifiable, Sendable {
                 let selectedDate = LedgerDay(containing: selected, calendar: calendar).start(in: utc)!
                 let difference = utc.dateComponents([.day], from: anchorDate, to: selectedDate).day!
                 let offset = ((difference % days) + days) % days
-                start = calendar.startOfDay(for: calendar.date(byAdding: .day, value: -offset, to: selected)!)
+                start = TimeMath.dayBoundary(-offset, from: selected, calendar: calendar)
             }
-            let end = calendar.startOfDay(for: calendar.date(byAdding: .day, value: days, to: start)!)
+            let end = TimeMath.dayBoundary(days, from: start, calendar: calendar)
             return DateInterval(start: start, end: end)
         case .all:
             let start = calendar.date(from: DateComponents(year: 1999, month: 12, day: 30))!
@@ -345,14 +358,20 @@ extension TimeMath {
         let contextStart = settings.overtimeAfter40Hours ? week(for: range.start) : range.start
         let shifts = document.shifts.filter { $0.end > contextStart && $0.start < range.end }
             .sorted { $0.start < $1.start }
-        var uncertainWeeks = Set<Date>()
-        var weekMinutes: [Date: Int] = [:]
-        func allocate(_ worked: Int, in week: Date) -> (overtime: Int, unresolved: Bool) {
+        // A legacy break spanning weeks gives each week a range of possible
+        // prior minutes. Once even the lower bound reaches 40h, later overtime
+        // is certain again. Only the difference between the bounds is pending.
+        var weekMinutes: [Date: ClosedRange<Int>] = [:]
+        func allocate(_ worked: Int, in week: Date, pending: Int = 0) -> (overtime: Int, unresolved: Bool) {
             guard settings.overtimeAfter40Hours else { return (0, false) }
-            let previous = weekMinutes[week, default: 0]
-            weekMinutes[week] = previous + worked
-            let overtime = max(0, worked - max(0, overtimeThreshold - previous))
-            return uncertainWeeks.contains(week) ? (0, overtime > 0) : (overtime, false)
+            let previous = weekMinutes[week] ?? 0...0
+            let minimum = previous.lowerBound + worked - pending
+            let maximum = previous.upperBound + worked
+            weekMinutes[week] = minimum...maximum
+            let possible = max(0, min(worked, maximum - overtimeThreshold))
+            // A slice with no known break placement retains its base-rate estimate.
+            let confirmed = pending > 0 ? 0 : max(0, min(worked, minimum - overtimeThreshold))
+            return (confirmed, confirmed != possible)
         }
         func includes(_ slice: ShiftSlice) -> Bool {
             slice.start >= range.start && slice.start < range.end
@@ -384,15 +403,14 @@ extension TimeMath {
             var unresolved = false
             if firstWeek == lastWeek {
                 let gross = slices.reduce(0) { $0 + $1.workedMinutes }
-                let couldReachOvertime = weekMinutes[firstWeek, default: 0] + gross > overtimeThreshold
+                let couldReachOvertime = (weekMinutes[firstWeek]?.upperBound ?? 0) + gross > overtimeThreshold
                 let pay = allocate(gross - breakMinutes, in: firstWeek)
                 overtime = includesWholeShift ? pay.overtime : 0
                 unresolved = pay.unresolved || (settings.overtimeAfter40Hours && !includesWholeShift && couldReachOvertime)
             } else {
                 for slice in slices {
                     let workweek = week(for: slice.day)
-                    if settings.overtimeAfter40Hours && slice.workedMinutes > 0 { uncertainWeeks.insert(workweek) }
-                    let pay = allocate(slice.workedMinutes, in: workweek)
+                    let pay = allocate(slice.workedMinutes, in: workweek, pending: slice.pendingBreakMinutes)
                     if includes(slice) { unresolved = unresolved || pay.unresolved }
                 }
             }
