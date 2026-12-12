@@ -1,247 +1,422 @@
 import Foundation
 
+public struct ShiftSlice: Equatable, Identifiable {
+    public var id: UUID { shift.id } // Unique within a calendar day.
+    public let shift: Shift
+    public let day: Date
+    public let start: Date
+    public let end: Date
+    public let workedMinutes: Int
+    public let unpaidBreakMinutes: Int
+    public let pendingBreakMinutes: Int
+}
+
 public struct DayTotals: Equatable {
     public let date: Date
-    public let shifts: [Shift]
-    public let workedMinutes: Int
+    public let slices: [ShiftSlice]
     public let receivedCents: Int
+    public var shifts: [Shift] { slices.map(\.shift) }
+    public var workedMinutes: Int { slices.reduce(0) { $0 + $1.workedMinutes } }
+    public var pendingBreakMinutes: Int { slices.reduce(0) { $0 + $1.pendingBreakMinutes } }
 }
 
 public struct WeekTotals: Equatable {
     public let days: [DayTotals]
-    public let workedMinutes: Int
-    public let regularMinutes: Int
-    public let overtimeMinutes: Int
-    public let earnedCents: Int
-    public let receivedCents: Int
-    public var outstandingCents: Int { earnedCents - receivedCents }
-    public var sessionCount: Int { days.reduce(0) { $0 + $1.shifts.count } }
+    public let report: PeriodTotals
+    public var workedMinutes: Int { report.workedMinutes }
+    public var regularMinutes: Int { report.regularMinutes }
+    public var overtimeMinutes: Int { report.overtimeMinutes }
+    public var earnedCents: Int { report.earnedCents }
+    public var receivedCents: Int { report.receivedCents }
+    public var outstandingCents: Int { report.outstandingCents }
+    public var sessionCount: Int { report.shiftCount }
 }
 
 public enum TimeMath {
-    private static let maximumShifts = 50_000
+    private static let maximumRecords = 50_000
+    private static let maximumBreaksPerShift = 120
+    private static let firstSupportedInstant = Date(timeIntervalSince1970: 946_684_800) // 2000-01-01 UTC
+    private static let lastSupportedInstant = Date(timeIntervalSince1970: 4_133_980_800) // 2101-01-01 UTC
+    static let firstLedgerDate = "1999-12-31"
+    static let lastLedgerDate = "2101-01-01"
+
+    private static func roundedMinutes(_ seconds: TimeInterval) -> Int {
+        Int((seconds / 60).rounded())
+    }
 
     public static func minutes(for shift: Shift) -> Int {
-        Int((shift.end.timeIntervalSince(shift.start) / 60).rounded()) - shift.unpaidBreakMinutes
+        let breakSeconds = shift.unpaidBreaks.reduce(0) { $0 + $1.end.timeIntervalSince($1.start) }
+        return roundedMinutes(shift.end.timeIntervalSince(shift.start) - breakSeconds) - shift.legacyBreakMinutes
     }
 
     public static func validate(_ shift: Shift) throws {
-        let first = Date(timeIntervalSince1970: 946_684_800) // 2000-01-01
-        let last = Date(timeIntervalSince1970: 4_133_980_800) // 2101-01-01
-        guard shift.start >= first, shift.start < last, shift.end > shift.start,
-              shift.end <= last else {
+        guard shift.start >= firstSupportedInstant, shift.start < lastSupportedInstant,
+              shift.end > shift.start, shift.end <= lastSupportedInstant else {
             throw TimesheetError.invalid("Enter a valid start and end date.")
         }
-        let minutes = Int((shift.end.timeIntervalSince(shift.start) / 60).rounded())
-        guard minutes > 0, minutes <= 1440 else {
-            throw TimesheetError.invalid("Each session must be 1 minute to 24 hours long.")
+        let elapsedMinutes = roundedMinutes(shift.end.timeIntervalSince(shift.start))
+        guard (1...1440).contains(elapsedMinutes) else {
+            throw TimesheetError.invalid("Each shift must be 1 minute to 24 hours long.")
         }
-        guard shift.unpaidBreakMinutes >= 0, shift.unpaidBreakMinutes < minutes else {
-            throw TimesheetError.invalid("The unpaid break must be shorter than the session.")
+        guard shift.legacyBreakMinutes >= 0, shift.legacyBreakMinutes < elapsedMinutes,
+              shift.legacyBreakMinutes == 0 || shift.unpaidBreaks.isEmpty else {
+            throw TimesheetError.invalid("The legacy unpaid break must be shorter than the shift or replaced by timed breaks.")
         }
-        guard (0...100_000_000).contains(shift.receivedCents) else {
-            throw TimesheetError.invalid("Received payment is outside the supported range.")
+        guard shift.unpaidBreaks.count <= maximumBreaksPerShift else {
+            throw TimesheetError.invalid("A shift can contain at most 120 unpaid breaks.")
+        }
+        var previousEnd = shift.start
+        var breakIDs = Set<UUID>()
+        for item in shift.unpaidBreaks.sorted(by: { $0.start < $1.start }) {
+            guard item.start >= previousEnd, item.end > item.start, item.end <= shift.end else {
+                throw TimesheetError.invalid("Unpaid breaks must be within the shift and must not overlap.")
+            }
+            guard breakIDs.insert(item.id).inserted else {
+                throw TimesheetError.invalid("The shift contains duplicate break identifiers.")
+            }
+            previousEnd = item.end
+        }
+        guard minutes(for: shift) > 0 else {
+            throw TimesheetError.invalid("The unpaid breaks must leave at least one worked minute.")
         }
         guard shift.notes.count <= 500 else {
-            throw TimesheetError.invalid("Notes must be 500 characters or fewer.")
+            throw TimesheetError.invalid("Shift notes must be 500 characters or fewer.")
         }
     }
 
     public static func validate(_ document: TimesheetDocument) throws {
-        guard document.schemaVersion == 1 else { throw TimesheetError.incompatibleBackup }
-        let name = document.settings.jobName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard document.schemaVersion == TimesheetDocument.currentSchemaVersion else {
+            throw TimesheetError.incompatibleBackup
+        }
+        let settings = document.settings
+        let name = settings.jobName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, name.count <= 80 else {
             throw TimesheetError.invalid("Job name must be between 1 and 80 characters.")
         }
-        guard (0...1_000_000).contains(document.settings.hourlyRateCents) else {
+        guard (0...1_000_000).contains(settings.hourlyRateCents) else {
             throw TimesheetError.invalid("Hourly rate must be between $0 and $10,000.")
         }
-        if let anchor = document.settings.payPeriodAnchor {
-            guard anchor >= Date(timeIntervalSince1970: 946_684_800),
-                  anchor < Date(timeIntervalSince1970: 4_133_980_800) else {
+        if let anchor = settings.payPeriodAnchor {
+            guard anchor >= firstSupportedInstant, anchor < lastSupportedInstant else {
                 throw TimesheetError.invalid("Choose a pay-period starting date from 2000 through 2100.")
             }
         }
-        guard document.shifts.count <= maximumShifts else {
-            throw TimesheetError.invalid("Too many sessions in this file.")
+        guard document.shifts.count <= maximumRecords,
+              document.dailyNotes.count <= maximumRecords,
+              document.transactions.count <= maximumRecords else {
+            throw TimesheetError.invalid("The file exceeds the supported record limit.")
         }
-        var ids = Set<UUID>()
-        let ordered = document.shifts.sorted { $0.start < $1.start }
-        for shift in ordered {
+
+        var shiftIDs = Set<UUID>()
+        var previousEnd = firstSupportedInstant
+        for shift in document.shifts.sorted(by: { $0.start < $1.start }) {
             try validate(shift)
-            guard ids.insert(shift.id).inserted else {
-                throw TimesheetError.invalid("The file contains duplicate session identifiers.")
+            guard shiftIDs.insert(shift.id).inserted else {
+                throw TimesheetError.invalid("The file contains duplicate shift identifiers.")
+            }
+            guard shift.start >= previousEnd else {
+                throw TimesheetError.invalid("Shifts must not overlap.")
+            }
+            previousEnd = shift.end
+        }
+
+        var noteDays = Set<LedgerDay>()
+        for note in document.dailyNotes {
+            try validate(note.day)
+            guard noteDays.insert(note.day).inserted else {
+                throw TimesheetError.invalid("Only one daily note is allowed per date.")
+            }
+            guard !note.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  note.text.count <= 2_000 else {
+                throw TimesheetError.invalid("Daily notes must contain between 1 and 2,000 characters.")
             }
         }
-        if ordered.count >= 2 {
-            for index in 1..<ordered.count {
-                guard ordered[index - 1].end <= ordered[index].start else {
-                    throw TimesheetError.invalid("Sessions must not overlap.")
-                }
+
+        var transactionIDs = Set<UUID>()
+        for transaction in document.transactions {
+            try validate(transaction.day)
+            guard transactionIDs.insert(transaction.id).inserted else {
+                throw TimesheetError.invalid("The file contains duplicate transaction identifiers.")
+            }
+            guard (1...100_000_000).contains(transaction.amountCents) else {
+                throw TimesheetError.invalid("Transaction amount must be between $0.01 and $1,000,000.")
+            }
+            guard !transaction.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  transaction.description.count <= 120 else {
+                throw TimesheetError.invalid("Transaction descriptions must contain between 1 and 120 characters.")
+            }
+            guard (transaction.notes?.count ?? 0) <= 2_000 else {
+                throw TimesheetError.invalid("Transaction notes must be 2,000 characters or fewer.")
             }
         }
     }
 
+    private static func validate(_ day: LedgerDay) throws {
+        guard (firstLedgerDate...lastLedgerDate).contains(day.isoDate) else {
+            throw TimesheetError.invalid("This ledger date is outside the supported range.")
+        }
+    }
+
+    /// Returns the other instant for the same local clock time during a fall-back.
+    public static func alternateOccurrence(of date: Date, calendar: Calendar = .current) -> Date? {
+        let calendar = calendar.ledgerCalendar
+        let day = calendar.dateInterval(of: .day, for: date)!
+        let clock = calendar.dateComponents([.hour, .minute, .second], from: date)
+        let beforeDay = day.start.addingTimeInterval(-1)
+        guard let first = calendar.nextDate(after: beforeDay, matching: clock, matchingPolicy: .strict,
+                                            repeatedTimePolicy: .first),
+              let last = calendar.nextDate(after: beforeDay, matching: clock, matchingPolicy: .strict,
+                                           repeatedTimePolicy: .last),
+              first < last, last < day.end,
+              calendar.dateComponents([.hour, .minute, .second], from: first) == clock,
+              calendar.dateComponents([.hour, .minute, .second], from: last) == clock else { return nil }
+        let distance = last.timeIntervalSince(first)
+        return date < last ? date.addingTimeInterval(distance) : date.addingTimeInterval(-distance)
+    }
+
     public static func weekStart(containing date: Date, monday: Bool,
-                                 calendar inputCalendar: Calendar = .current) -> Date {
-        var calendar = inputCalendar
-        calendar.firstWeekday = monday ? 2 : 1
+                                 calendar: Calendar = .current) -> Date {
+        let calendar = calendar.ledgerCalendar
         let day = calendar.startOfDay(for: date)
         let weekday = calendar.component(.weekday, from: day)
-        let difference = (weekday - calendar.firstWeekday + 7) % 7
-        return calendar.date(byAdding: .day, value: -difference, to: day)!
+        let difference = (weekday - (monday ? 2 : 1) + 7) % 7
+        return calendar.startOfDay(for: calendar.date(byAdding: .day, value: -difference, to: day)!)
     }
 
     public static func weekTotals(_ document: TimesheetDocument, containing date: Date,
                                   calendar: Calendar = .current) -> WeekTotals {
-        let beginning = weekStart(containing: date, monday: document.settings.weekStartsMonday,
-                                  calendar: calendar)
-        let end = calendar.date(byAdding: .day, value: 7, to: beginning)!
-        let entries = document.shifts.filter { $0.start >= beginning && $0.start < end }
+        let calendar = calendar.ledgerCalendar
+        let report = report(document, period: .week, containing: date, calendar: calendar)
+        let grouped = Dictionary(grouping: report.slices, by: \.day)
+        let payments = Dictionary(grouping: report.transactions.filter { $0.category == .paymentReceived },
+                                  by: \.day)
         var days: [DayTotals] = []
-        for offset in 0..<7 {
-            let day = calendar.date(byAdding: .day, value: offset, to: beginning)!
-            let dayEnd = calendar.date(byAdding: .day, value: 1, to: day)!
-            let shifts = entries.filter { $0.start >= day && $0.start < dayEnd }
-                                .sorted { $0.start < $1.start }
-            days.append(DayTotals(date: day, shifts: shifts,
-                                  workedMinutes: shifts.reduce(0) { $0 + minutes(for: $1) },
-                                  receivedCents: shifts.reduce(0) { $0 + $1.receivedCents }))
+        var day = report.range.start
+        while day < report.range.end {
+            let dayPayments = payments[LedgerDay(containing: day, calendar: calendar)] ?? []
+            days.append(DayTotals(date: day, slices: grouped[day] ?? [],
+                                  receivedCents: dayPayments.reduce(0) { $0 + $1.amountCents }))
+            day = calendar.dateInterval(of: .day, for: day)!.end
         }
-        let totalMinutes = days.reduce(0) { $0 + $1.workedMinutes }
-        let threshold = document.settings.overtimeAfter40Hours ? 2400 : Int.max
-        let overtime = max(0, totalMinutes - threshold)
-        let regular = totalMinutes - overtime
-        let rate = Int64(document.settings.hourlyRateCents)
-        // Exact rational cents, rounded once at the weekly level. 1.5x overtime.
-        let numerator = (Int64(regular) * 2 + Int64(overtime) * 3) * rate
-        let earned = Int((numerator + 60) / 120)
-        let received = days.reduce(0) { $0 + $1.receivedCents }
-        return WeekTotals(days: days, workedMinutes: totalMinutes,
-                          regularMinutes: regular, overtimeMinutes: overtime,
-                          earnedCents: earned, receivedCents: received)
+        return WeekTotals(days: days, report: report)
+    }
+
+    private static func slices(for shift: Shift, calendar: Calendar) -> [ShiftSlice] {
+        let firstDay = calendar.dateInterval(of: .day, for: shift.start)!
+        let pendingBreak = shift.end > firstDay.end ? shift.legacyBreakMinutes : 0
+        var result: [ShiftSlice] = []
+        var start = shift.start
+        var workedSeconds: TimeInterval = 0
+        var breakSeconds: TimeInterval = 0
+        while start < shift.end {
+            let day = calendar.dateInterval(of: .day, for: start)!
+            let end = min(shift.end, day.end)
+            let elapsed = end.timeIntervalSince(start)
+            let unpaid = shift.unpaidBreaks.reduce(TimeInterval(0)) { seconds, item in
+                seconds + max(0, min(end, item.end).timeIntervalSince(max(start, item.start)))
+            }
+            // Differences of cumulative rounded minutes reconcile to the whole shift.
+            let newWorkedSeconds = workedSeconds + elapsed - unpaid
+            let newBreakSeconds = breakSeconds + unpaid
+            let legacyDeduction = pendingBreak == 0 ? shift.legacyBreakMinutes : 0
+            let worked = roundedMinutes(newWorkedSeconds) - roundedMinutes(workedSeconds) - legacyDeduction
+            let breakMinutes = roundedMinutes(newBreakSeconds) - roundedMinutes(breakSeconds) + legacyDeduction
+            result.append(ShiftSlice(shift: shift, day: day.start, start: start, end: end, workedMinutes: worked,
+                                    unpaidBreakMinutes: breakMinutes, pendingBreakMinutes: min(pendingBreak, worked)))
+            workedSeconds = newWorkedSeconds
+            breakSeconds = newBreakSeconds
+            start = end
+        }
+        return result
     }
 }
 
-/// Calendar periods use half-open ranges; shifts belong to their starting date.
+/// All ranges are half-open and use local Gregorian calendar boundaries.
 public enum ReportPeriod: String, CaseIterable, Identifiable, Sendable {
-    case day = "Day", week = "Week", payPeriod = "2 weeks", month = "Month"
+    case day = "Day", week = "Week", payPeriod = "2 weeks", month = "Month", all = "All"
     public var id: String { rawValue }
 
     public func range(containing date: Date, settings: JobSettings,
                       calendar: Calendar = .current) -> DateInterval {
-        let start: Date
-        let component: Calendar.Component
-        let length: Int
+        let calendar = calendar.ledgerCalendar
         switch self {
         case .day:
-            start = calendar.startOfDay(for: date); component = .day; length = 1
-        case .week:
-            start = TimeMath.weekStart(containing: date, monday: settings.weekStartsMonday, calendar: calendar)
-            component = .day; length = 7
-        case .payPeriod:
-            // Without a configured anchor, use a fixed, reproducible default cycle.
-            let fallback = calendar.date(from: DateComponents(year: 2026, month: 1, day: 4)) ?? date
-            let anchor = TimeMath.weekStart(containing: settings.payPeriodAnchor ?? fallback,
-                                            monday: settings.weekStartsMonday, calendar: calendar)
-            let selected = TimeMath.weekStart(containing: date, monday: settings.weekStartsMonday, calendar: calendar)
-            let difference = calendar.dateComponents([.day], from: anchor, to: selected).day ?? 0
-            let index = Int(floor(Double(difference) / 14.0))
-            start = calendar.date(byAdding: .day, value: index * 14, to: anchor)!
-            component = .day; length = 14
+            return calendar.dateInterval(of: .day, for: date)!
         case .month:
-            start = calendar.dateInterval(of: .month, for: date)!.start
-            component = .month; length = 1
+            return calendar.dateInterval(of: .month, for: date)!
+        case .week, .payPeriod:
+            let selected = TimeMath.weekStart(containing: date, monday: settings.weekStartsMonday, calendar: calendar)
+            let days = self == .week ? 7 : 14
+            var start = selected
+            if self == .payPeriod {
+                let fallback = calendar.date(from: DateComponents(year: 2026, month: 1, day: 4))!
+                let anchor = TimeMath.weekStart(containing: settings.payPeriodAnchor ?? fallback,
+                                                monday: settings.weekStartsMonday, calendar: calendar)
+                var utc = Calendar(identifier: .gregorian)
+                utc.timeZone = TimeZone(secondsFromGMT: 0)!
+                let anchorDate = LedgerDay(containing: anchor, calendar: calendar).start(in: utc)!
+                let selectedDate = LedgerDay(containing: selected, calendar: calendar).start(in: utc)!
+                let difference = utc.dateComponents([.day], from: anchorDate, to: selectedDate).day!
+                let offset = ((difference % days) + days) % days
+                start = calendar.startOfDay(for: calendar.date(byAdding: .day, value: -offset, to: selected)!)
+            }
+            let end = calendar.startOfDay(for: calendar.date(byAdding: .day, value: days, to: start)!)
+            return DateInterval(start: start, end: end)
+        case .all:
+            let start = calendar.date(from: DateComponents(year: 1999, month: 12, day: 30))!
+            let end = calendar.date(from: DateComponents(year: 2101, month: 1, day: 3))!
+            return DateInterval(start: calendar.startOfDay(for: start), end: calendar.startOfDay(for: end))
         }
-        return DateInterval(start: start, end: calendar.date(byAdding: component, value: length, to: start)!)
     }
 }
 
 public struct ReportShift: Equatable {
-    public let shift: Shift
+    public let slices: [ShiftSlice]
     public let regularMinutes: Int
     public let overtimeMinutes: Int
+    public let unpaidBreakMinutes: Int
+    public let pendingBreakMinutes: Int
+    public let hasUnresolvedOvertime: Bool
+    public var shift: Shift { slices[0].shift }
     public var workedMinutes: Int { regularMinutes + overtimeMinutes }
+}
+
+public struct FinancialTotals: Equatable {
+    public let wagesEarnedCents: Int
+    public private(set) var additionalCompensationCents = 0
+    public private(set) var reimbursableExpensesCents = 0
+    public private(set) var nonReimbursableExpensesCents = 0
+    public private(set) var paymentsReceivedCents = 0
+
+    public var outstandingCents: Int {
+        wagesEarnedCents + additionalCompensationCents + reimbursableExpensesCents - paymentsReceivedCents
+    }
+
+    init(wagesEarnedCents: Int, transactions: [FinancialTransaction]) {
+        self.wagesEarnedCents = wagesEarnedCents
+        for transaction in transactions {
+            switch transaction.category {
+            case .paymentReceived: paymentsReceivedCents += transaction.amountCents
+            case .additionalCompensation: additionalCompensationCents += transaction.amountCents
+            case .reimbursableExpense: reimbursableExpensesCents += transaction.amountCents
+            case .nonReimbursableExpense: nonReimbursableExpensesCents += transaction.amountCents
+            }
+        }
+    }
 }
 
 public struct PeriodTotals: Equatable {
     public let range: DateInterval
     public let rows: [ReportShift]
-    public let earnedCents: Int
+    public let dailyNotes: [DailyNote]
+    public let transactions: [FinancialTransaction]
+    public let financial: FinancialTotals
+    public var slices: [ShiftSlice] { rows.flatMap(\.slices) }
+    public var shiftCount: Int { Set(rows.map { $0.shift.id }).count }
     public var workedMinutes: Int { rows.reduce(0) { $0 + $1.workedMinutes } }
     public var overtimeMinutes: Int { rows.reduce(0) { $0 + $1.overtimeMinutes } }
     public var regularMinutes: Int { workedMinutes - overtimeMinutes }
-    public var receivedCents: Int { rows.reduce(0) { $0 + $1.shift.receivedCents } }
-    public var outstandingCents: Int { earnedCents - receivedCents }
+    public var pendingBreakMinutes: Int { rows.reduce(0) { $0 + $1.pendingBreakMinutes } }
+    public var hasUnresolvedOvertime: Bool { rows.contains(where: \.hasUnresolvedOvertime) }
+    public var earnedCents: Int { financial.wagesEarnedCents }
+    public var receivedCents: Int { financial.paymentsReceivedCents }
+    public var outstandingCents: Int { financial.outstandingCents }
 }
 
 extension TimeMath {
-    /// Allocate weekly overtime in chronological order, including work before a report's
-    /// start when the report begins partway through a week. Round pay once per report.
-    public static func report(_ document: TimesheetDocument, period: ReportPeriod,
-                              containing date: Date, calendar: Calendar = .current) -> PeriodTotals {
-        let range = period.range(containing: date, settings: document.settings, calendar: calendar)
-        let contextStart = weekStart(containing: range.start, monday: document.settings.weekStartsMonday, calendar: calendar)
-        let relevant = document.shifts.filter { $0.start >= contextStart && $0.start < range.end }
-            .sorted { $0.start < $1.start }
-        var accumulated: [Date: Int] = [:]
-        var rows: [ReportShift] = []
-        var numerator: Int64 = 0
-        let rate = Int64(document.settings.hourlyRateCents)
-        for shift in relevant {
-            let week = weekStart(containing: shift.start, monday: document.settings.weekStartsMonday, calendar: calendar)
-            let previous = accumulated[week, default: 0]
-            let minutes = minutes(for: shift)
-            let regular = document.settings.overtimeAfter40Hours ? min(minutes, max(0, 2400 - previous)) : minutes
-            let overtime = minutes - regular
-            accumulated[week] = previous + minutes
-            if shift.start >= range.start {
-                rows.append(ReportShift(shift: shift, regularMinutes: regular, overtimeMinutes: overtime))
-                numerator += (Int64(regular) * 2 + Int64(overtime) * 3) * rate
-            }
-        }
-        return PeriodTotals(range: range, rows: rows, earnedCents: Int((numerator + 60) / 120))
+    private static let overtimeThreshold = 2_400
+
+    static func payNumerator(for row: ReportShift, rate: Int) -> Int64 {
+        (Int64(row.regularMinutes) * 2 + Int64(row.overtimeMinutes) * 3) * Int64(rate)
     }
 
-    /// A rectangular CSV with one row per shift and a totals row. Money uses decimal USD.
-    /// Per-row estimates allocate the cumulative rounding difference so they sum to the report.
-    public static func csvReport(_ document: TimesheetDocument, report: PeriodTotals,
-                                 calendar: Calendar = .current) -> Data {
-        func csv(_ value: String, userText: Bool = false) -> String {
-            let start = value.trimmingCharacters(in: .whitespacesAndNewlines).first
-            let safe = userText && (start.map { "=+-@".contains($0) } ?? false) ? "'" + value : value
-            return "\"" + safe.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+    static func roundedPay(_ numerator: Int64) -> Int {
+        Int((numerator + 60) / 120)
+    }
+
+    public static func report(_ document: TimesheetDocument, period: ReportPeriod,
+                              containing date: Date, calendar: Calendar = .current) -> PeriodTotals {
+        let calendar = calendar.ledgerCalendar
+        let settings = document.settings
+        let range = period.range(containing: date, settings: settings, calendar: calendar)
+        func week(for date: Date) -> Date {
+            weekStart(containing: date, monday: settings.weekStartsMonday, calendar: calendar)
         }
-        func dollars(_ cents: Int) -> String {
-            let absolute = abs(cents)
-            return (cents < 0 ? "-" : "") + "\(absolute / 100).\(String(format: "%02d", absolute % 100))"
+        let contextStart = settings.overtimeAfter40Hours ? week(for: range.start) : range.start
+        let shifts = document.shifts.filter { $0.end > contextStart && $0.start < range.end }
+            .sorted { $0.start < $1.start }
+        var uncertainWeeks = Set<Date>()
+        var weekMinutes: [Date: Int] = [:]
+        func allocate(_ worked: Int, in week: Date) -> (overtime: Int, unresolved: Bool) {
+            guard settings.overtimeAfter40Hours else { return (0, false) }
+            let previous = weekMinutes[week, default: 0]
+            weekMinutes[week] = previous + worked
+            let overtime = max(0, worked - max(0, overtimeThreshold - previous))
+            return uncertainWeeks.contains(week) ? (0, overtime > 0) : (overtime, false)
         }
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.timeZone = calendar.timeZone
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ssXXXXX"
-        let rate = document.settings.hourlyRateCents
-        var lines = ["Record type,Job,Start,End,Unpaid break minutes,Worked minutes,Regular minutes,Overtime minutes,Hourly rate USD,Estimated gross USD,Received USD,Balance USD,Notes"]
-        var cumulative: Int64 = 0
-        var allocated = 0
-        var totalBreak = 0
-        for row in report.rows {
-            let s = row.shift
-            cumulative += (Int64(row.regularMinutes) * 2 + Int64(row.overtimeMinutes) * 3) * Int64(rate)
-            let newTotal = Int((cumulative + 60) / 120)
-            let earned = newTotal - allocated
-            allocated = newTotal
-            totalBreak += s.unpaidBreakMinutes
-            lines.append(["Shift", csv(document.settings.jobName, userText: true), csv(formatter.string(from: s.start)),
-                          csv(formatter.string(from: s.end)), String(s.unpaidBreakMinutes), String(row.workedMinutes),
-                          String(row.regularMinutes), String(row.overtimeMinutes), dollars(rate), dollars(earned),
-                          dollars(s.receivedCents), dollars(earned - s.receivedCents), csv(s.notes, userText: true)].joined(separator: ","))
+        func includes(_ slice: ShiftSlice) -> Bool {
+            slice.start >= range.start && slice.start < range.end
         }
-        lines.append(["Total", csv(document.settings.jobName, userText: true), csv(formatter.string(from: report.range.start)),
-                      csv(formatter.string(from: report.range.end)), String(totalBreak), String(report.workedMinutes),
-                      String(report.regularMinutes), String(report.overtimeMinutes), dollars(rate), dollars(report.earnedCents),
-                      dollars(report.receivedCents), dollars(report.outstandingCents), csv("End is exclusive. Gross pay estimate before taxes.")].joined(separator: ","))
-        return Data((lines.joined(separator: "\r\n") + "\r\n").utf8)
+
+        var rows: [ReportShift] = []
+        for shift in shifts {
+            let slices = slices(for: shift, calendar: calendar)
+            if shift.legacyBreakMinutes == 0 || slices.count == 1 {
+                for slice in slices {
+                    let pay = allocate(slice.workedMinutes, in: week(for: slice.day))
+                    if includes(slice) {
+                        rows.append(ReportShift(slices: [slice], regularMinutes: slice.workedMinutes - pay.overtime,
+                                                overtimeMinutes: pay.overtime, unpaidBreakMinutes: slice.unpaidBreakMinutes,
+                                                pendingBreakMinutes: 0, hasUnresolvedOvertime: pay.unresolved))
+                    }
+                }
+                continue
+            }
+
+            // Duration-only legacy breaks cannot be assigned to a day. The whole shift can
+            // still be reconciled, and a shift within one workweek has an exact weekly net.
+            let breakMinutes = shift.legacyBreakMinutes
+            let selected = slices.filter(includes)
+            let includesWholeShift = selected.count == slices.count
+            let firstWeek = week(for: slices[0].day)
+            let lastWeek = week(for: slices.last!.day)
+            var overtime = 0
+            var unresolved = false
+            if firstWeek == lastWeek {
+                let gross = slices.reduce(0) { $0 + $1.workedMinutes }
+                let couldReachOvertime = weekMinutes[firstWeek, default: 0] + gross > overtimeThreshold
+                let pay = allocate(gross - breakMinutes, in: firstWeek)
+                overtime = includesWholeShift ? pay.overtime : 0
+                unresolved = pay.unresolved || (settings.overtimeAfter40Hours && !includesWholeShift && couldReachOvertime)
+            } else {
+                for slice in slices {
+                    let workweek = week(for: slice.day)
+                    if settings.overtimeAfter40Hours && slice.workedMinutes > 0 { uncertainWeeks.insert(workweek) }
+                    let pay = allocate(slice.workedMinutes, in: workweek)
+                    if includes(slice) { unresolved = unresolved || pay.unresolved }
+                }
+            }
+            if !selected.isEmpty {
+                let gross = selected.reduce(0) { $0 + $1.workedMinutes }
+                let appliedBreak = includesWholeShift ? breakMinutes : 0
+                rows.append(ReportShift(slices: selected, regularMinutes: gross - appliedBreak - overtime,
+                                        overtimeMinutes: overtime, unpaidBreakMinutes: appliedBreak,
+                                        pendingBreakMinutes: includesWholeShift ? 0 : min(breakMinutes, gross),
+                                        hasUnresolvedOvertime: unresolved))
+            }
+        }
+
+        let startDay = LedgerDay(containing: range.start, calendar: calendar)
+        let endDay = LedgerDay(containing: range.end, calendar: calendar)
+        func includesDay(_ day: LedgerDay) -> Bool {
+            period == .day ? day == startDay : (day >= startDay && day < endDay)
+        }
+        let notes = document.dailyNotes.filter { includesDay($0.day) }.sorted { $0.day < $1.day }
+        let transactions = document.transactions.filter { includesDay($0.day) }.sorted {
+            $0.day == $1.day ? $0.id.uuidString < $1.id.uuidString : $0.day < $1.day
+        }
+        let numerator = rows.reduce(Int64(0)) { $0 + payNumerator(for: $1, rate: settings.hourlyRateCents) }
+        let financial = FinancialTotals(wagesEarnedCents: roundedPay(numerator), transactions: transactions)
+        return PeriodTotals(range: range, rows: rows, dailyNotes: notes, transactions: transactions, financial: financial)
     }
 }

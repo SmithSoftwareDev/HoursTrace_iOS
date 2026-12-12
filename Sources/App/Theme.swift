@@ -14,6 +14,9 @@ enum ViewFormat {
     static func duration(_ minutes: Int) -> String {
         "\(minutes / 60)h \(String(format: "%02d", minutes % 60))m"
     }
+    static func worked(_ minutes: Int, pendingBreakMinutes: Int) -> String {
+        pendingBreakMinutes > 0 ? "Up to \(duration(minutes))" : duration(minutes)
+    }
     static func money(_ cents: Int) -> String {
         let value = Decimal(cents) / 100
         let formatter = NumberFormatter()
@@ -22,11 +25,13 @@ enum ViewFormat {
         return formatter.string(from: value as NSDecimalNumber) ?? "$0.00"
     }
     static func rateText(_ cents: Int) -> String {
-        String(format: "%.2f", Double(cents) / 100)
+        "\(cents / 100).\(String(format: "%02d", cents % 100))"
     }
     static func parseCents(_ text: String) -> Int? {
+        let separator = Locale.current.decimalSeparator ?? "."
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard value.range(of: #"^\d{1,7}(\.\d{1,2})?$"#, options: .regularExpression) != nil else {
+            .replacingOccurrences(of: separator, with: ".")
+        guard value.range(of: #"^[0-9]{1,7}(\.[0-9]{1,2})?$"#, options: .regularExpression) != nil else {
             return nil
         }
         let parts = value.split(separator: ".", omittingEmptySubsequences: false)

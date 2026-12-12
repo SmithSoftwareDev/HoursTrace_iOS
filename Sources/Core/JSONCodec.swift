@@ -1,107 +1,171 @@
 import Foundation
 
 public enum JSONCodec {
+    private static let maximumBytes = 64_000_000
+
     public static func encode(_ document: TimesheetDocument) throws -> Data {
         try TimeMath.validate(document)
         let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
+        // Foundation's reference-date seconds preserve subsecond instants on round trip.
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        return try encoder.encode(document)
+        let data = try encoder.encode(document)
+        try validateSize(data)
+        return data
     }
 
     public static func decode(_ data: Data, calendar: Calendar = .current) throws -> TimesheetDocument {
-        guard data.count <= 20_000_000 else {
-            throw TimesheetError.invalid("The backup is larger than the allowed 20 MB.")
-        }
-        // Explicitly distinguish current native format from the older web backup.
-        let value = try JSONSerialization.jsonObject(with: data)
-        guard let root = value as? [String: Any] else { throw TimesheetError.incompatibleBackup }
-        if root["schemaVersion"] != nil {
-            let decoder = JSONDecoder()
+        try validateSize(data)
+        let decoder = JSONDecoder()
+        let format = try decoder.decode(BackupFormat.self, from: data)
+        let document: TimesheetDocument
+        switch format.schemaVersion {
+        case TimesheetDocument.currentSchemaVersion:
+            document = try decoder.decode(TimesheetDocument.self, from: data)
+        case 1:
             decoder.dateDecodingStrategy = .iso8601
-            let document = try decoder.decode(TimesheetDocument.self, from: data)
-            try TimeMath.validate(document)
-            return document
-        }
-        let legacy: WebBackup
-        if root["app"] as? String == "SplitHours" && root["formatVersion"] as? Int == 1 {
-            legacy = try JSONDecoder().decode(WebBackup.self, from: data)
-        } else if root["version"] as? Int == 1 && root["entries"] != nil {
-            legacy = WebBackup(app: "SplitHours", formatVersion: 1,
-                               data: try JSONDecoder().decode(WebData.self, from: data))
-        } else { throw TimesheetError.incompatibleBackup }
-
-        guard legacy.data.version == 1 else { throw TimesheetError.incompatibleBackup }
-        let webSettings = legacy.data.settings
-        guard [0, 1].contains(webSettings.weekStartsOn),
-              [0, 2400].contains(webSettings.overtimeAfterMinutes) else {
+            let legacy = try decoder.decode(NativeV1.self, from: data)
+            document = try migrate(legacy, calendar: calendar)
+        case nil:
+            let web: WebData
+            if format.app == "SplitHours", format.formatVersion == 1 {
+                web = try decoder.decode(WebBackup.self, from: data).data
+            } else if format.version == 1 {
+                web = try decoder.decode(WebData.self, from: data)
+            } else {
+                throw TimesheetError.incompatibleBackup
+            }
+            document = try migrate(web, calendar: calendar.ledgerCalendar)
+        default:
             throw TimesheetError.incompatibleBackup
         }
-        let settings = JobSettings(jobName: webSettings.jobName,
-                                   hourlyRateCents: webSettings.hourlyRateCents,
-                                   weekStartsMonday: webSettings.weekStartsOn == 1,
-                                   overtimeAfter40Hours: webSettings.overtimeAfterMinutes == 2400)
-        var seen = Set<String>()
-        let shifts = try legacy.data.entries.map { item -> Shift in
-            guard seen.insert(item.id).inserted else {
-                throw TimesheetError.invalid("Duplicate session in web backup.")
-            }
-            let start = try webDate(date: item.date, clock: item.start, calendar: calendar)
-            var end = try webDate(date: item.date, clock: item.end, calendar: calendar)
-            if end <= start && item.end < item.start {
-                guard let tomorrow = calendar.date(byAdding: .day, value: 1, to: end) else {
-                    throw TimesheetError.invalid("Invalid overnight session.")
-                }
-                end = tomorrow
-            }
-            return Shift(start: start, end: end,
-                         unpaidBreakMinutes: item.breakMinutes, notes: item.notes)
-        }
-        let document = TimesheetDocument(settings: settings, shifts: shifts)
         try TimeMath.validate(document)
         return document
     }
 
-    private static func webDate(date: String, clock: String, calendar: Calendar) throws -> Date {
-        let datePieces = date.split(separator: "-").compactMap { Int($0) }
-        let timePieces = clock.split(separator: ":").compactMap { Int($0) }
-        guard datePieces.count == 3, timePieces.count == 2,
-              datePieces[0] >= 2000, datePieces[0] <= 2100,
-              (0...23).contains(timePieces[0]), (0...59).contains(timePieces[1]) else {
-            throw TimesheetError.invalid("Invalid date or time in web backup.")
+    private static func validateSize(_ data: Data) throws {
+        guard data.count <= maximumBytes else {
+            throw TimesheetError.invalid("The timesheet exceeds the supported 64 MB file size.")
         }
-        let components = DateComponents(year: datePieces[0], month: datePieces[1],
-                                        day: datePieces[2], hour: timePieces[0],
-                                        minute: timePieces[1])
-        guard let result = calendar.date(from: components) else {
-            throw TimesheetError.invalid("Invalid local date in web backup.")
+    }
+
+    private static func migrate(_ legacy: NativeV1, calendar: Calendar) throws -> TimesheetDocument {
+        var shifts: [Shift] = []
+        var transactions: [FinancialTransaction] = []
+        for entry in legacy.shifts {
+            guard (0...100_000_000).contains(entry.receivedCents) else {
+                throw TimesheetError.invalid("A legacy shift contains an invalid advance amount.")
+            }
+            shifts.append(Shift(id: entry.id, start: entry.start, end: entry.end, notes: entry.notes,
+                                legacyBreakMinutes: entry.unpaidBreakMinutes))
+            if entry.receivedCents > 0 {
+                transactions.append(FinancialTransaction(
+                    id: entry.id, day: LedgerDay(containing: entry.start, calendar: calendar),
+                    category: .paymentReceived, description: "Imported shift advance",
+                    amountCents: entry.receivedCents, legacyShiftID: entry.id
+                ))
+            }
         }
-        let got = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: result)
-        guard got.year == components.year, got.month == components.month,
-              got.day == components.day, got.hour == components.hour,
-              got.minute == components.minute else {
+        return TimesheetDocument(settings: legacy.settings, shifts: shifts, transactions: transactions)
+    }
+
+    private static func migrate(_ web: WebData, calendar: Calendar) throws -> TimesheetDocument {
+        guard web.version == 1, [0, 1].contains(web.settings.weekStartsOn),
+              [0, 2400].contains(web.settings.overtimeAfterMinutes) else {
+            throw TimesheetError.incompatibleBackup
+        }
+        let settings = JobSettings(jobName: web.settings.jobName, hourlyRateCents: web.settings.hourlyRateCents,
+                                   weekStartsMonday: web.settings.weekStartsOn == 1,
+                                   overtimeAfter40Hours: web.settings.overtimeAfterMinutes == 2400)
+        var seen = Set<String>()
+        let shifts = try web.entries.enumerated().map { index, entry in
+            guard seen.insert(entry.id).inserted else {
+                throw TimesheetError.invalid("Duplicate session in web backup.")
+            }
+            let day = try LedgerDay(isoDate: entry.date)
+            guard let dayStart = day.start(in: calendar) else {
+                throw TimesheetError.invalid("Invalid local date in web backup.")
+            }
+            let start = try webDate(on: dayStart, clock: entry.start, calendar: calendar)
+            // Compare the original wall times, then construct the end on its actual date.
+            let endDay = entry.end < entry.start ? calendar.dateInterval(of: .day, for: dayStart)!.end : dayStart
+            let end = try webDate(on: endDay, clock: entry.end, calendar: calendar)
+            // Web identifiers are arbitrary strings. File order gives a stable import ID.
+            let id = UUID(uuidString: String(format: "b10c0000-0000-4000-8000-%012llx", Int64(index)))!
+            return Shift(id: id, start: start, end: end, notes: entry.notes, legacyBreakMinutes: entry.breakMinutes)
+        }
+        return TimesheetDocument(settings: settings, shifts: shifts)
+    }
+
+    private static func webDate(on day: Date, clock: String, calendar: Calendar) throws -> Date {
+        let pieces = clock.split(separator: ":", omittingEmptySubsequences: false)
+        guard clock.utf8.count == 5, pieces.count == 2,
+              let hour = Int(pieces[0]), let minute = Int(pieces[1]),
+              (0...23).contains(hour), (0...59).contains(minute),
+              clock == String(format: "%02d:%02d", hour, minute) else {
+            throw TimesheetError.invalid("Invalid time in web backup.")
+        }
+        var components = calendar.dateComponents([.year, .month, .day], from: day)
+        components.hour = hour
+        components.minute = minute
+        guard let date = calendar.date(from: components),
+              calendar.dateComponents([.year, .month, .day, .hour, .minute], from: date) == components else {
             throw TimesheetError.invalid("A web backup time is invalid during a clock change.")
         }
-        return result
+        return date
     }
 }
 
+private struct BackupFormat: Decodable {
+    let schemaVersion: Int?
+    let app: String?
+    let formatVersion: Int?
+    let version: Int?
+
+    private enum CodingKeys: String, CodingKey { case schemaVersion, app, formatVersion, version, dailyNotes, transactions }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = values.contains(.schemaVersion) ? try values.decode(Int.self, forKey: .schemaVersion) : nil
+        if schemaVersion == 1 && (values.contains(.dailyNotes) || values.contains(.transactions)) {
+            throw TimesheetError.invalid("A legacy backup contains current ledger fields.")
+        }
+        app = try values.decodeIfPresent(String.self, forKey: .app)
+        formatVersion = try values.decodeIfPresent(Int.self, forKey: .formatVersion)
+        version = try values.decodeIfPresent(Int.self, forKey: .version)
+    }
+}
+
+private struct NativeV1: Decodable {
+    let settings: JobSettings
+    let shifts: [LegacyShift]
+}
+
+private struct LegacyShift: Decodable {
+    let id: UUID
+    let start: Date
+    let end: Date
+    let unpaidBreakMinutes: Int
+    let receivedCents: Int
+    let notes: String
+}
+
 private struct WebBackup: Decodable {
-    let app: String
-    let formatVersion: Int
     let data: WebData
 }
+
 private struct WebData: Decodable {
     let version: Int
     let settings: WebSettings
     let entries: [WebShift]
 }
+
 private struct WebSettings: Decodable {
     let jobName: String
     let hourlyRateCents: Int
     let weekStartsOn: Int
     let overtimeAfterMinutes: Int
 }
+
 private struct WebShift: Decodable {
     let id: String
     let date: String

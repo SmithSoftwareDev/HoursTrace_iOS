@@ -7,6 +7,11 @@ private struct EditorRoute: Identifiable {
     let date: Date
 }
 
+private struct NoteRoute: Identifiable {
+    let day: LedgerDay
+    var id: LedgerDay { day }
+}
+
 private enum MainTab: String, CaseIterable {
     case timesheet = "Timesheet", calendar = "Calendar", reports = "Reports"
 }
@@ -19,15 +24,16 @@ struct ContentView: View {
     @State private var reportPeriod: ReportPeriod = .week
     @State private var editorRoute: EditorRoute?
     @State private var showSettings = false
+    @State private var noteRoute: NoteRoute?
+    @State private var showFinancialLedger = false
     @State private var exportFile: CSVReportFile?
     @State private var isExporting = false
     @State private var exportName = "SplitHours-timesheet"
     @State private var exportMessage: String?
 
-    private var calendar: Calendar { .current }
+    private var calendar: Calendar { Calendar.current.ledgerCalendar }
     private var settings: JobSettings { store.document.settings }
     private var week: WeekTotals { TimeMath.weekTotals(store.document, containing: selectedDate, calendar: calendar) }
-    private var weeklyReport: PeriodTotals { TimeMath.report(store.document, period: .week, containing: selectedDate, calendar: calendar) }
     private var currentReport: PeriodTotals { TimeMath.report(store.document, period: reportPeriod, containing: reportDate, calendar: calendar) }
 
     var body: some View {
@@ -47,6 +53,13 @@ struct ContentView: View {
         }
         .sheet(item: $editorRoute) { route in
             ShiftEditorView(store: store, existingShift: route.existingShift, suggestedDate: route.date)
+        }
+        .environment(\.calendar, calendar)
+        .sheet(item: $noteRoute) { route in
+            DailyNoteEditor(store: store, day: route.day)
+        }
+        .sheet(isPresented: $showFinancialLedger) {
+            FinancialLedgerView(store: store, defaultDay: LedgerDay(containing: reportDate, calendar: calendar))
         }
         .sheet(isPresented: $showSettings) { SettingsView(store: store) }
         .fileExporter(isPresented: $isExporting, document: exportFile, contentType: .commaSeparatedText,
@@ -104,7 +117,8 @@ struct ContentView: View {
     }
 
     private var weekScreen: some View {
-        let report = weeklyReport
+        let week = self.week
+        let report = week.report
         return VStack(alignment: .leading, spacing: 15) {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
@@ -125,7 +139,7 @@ struct ContentView: View {
             Text("YOUR WEEK").font(.caption.weight(.semibold)).tracking(1).foregroundStyle(Theme.secondary)
             VStack(spacing: 0) {
                 ForEach(week.days, id: \.date) { day in
-                    dayGroup(day.date, shifts: day.shifts, minutes: day.workedMinutes, isCalendar: false)
+                    dayGroup(day.date, slices: day.slices, allowsAdding: true)
                     if day.date != week.days.last?.date { Divider().padding(.leading, 12) }
                 }
             }
@@ -151,9 +165,12 @@ struct ContentView: View {
         let offset = (calendar.component(.weekday, from: month.start) - firstWeekday + 7) % 7
         let symbols = calendar.veryShortStandaloneWeekdaySymbols
         let columns = Array(repeating: GridItem(.flexible(minimum: 0), spacing: 4), count: 7)
-        let grouped = Dictionary(grouping: monthReport.rows, by: { calendar.startOfDay(for: $0.shift.start) })
+        let grouped = Dictionary(grouping: monthReport.slices, by: \.day)
+        let noteDays = Set(monthReport.dailyNotes.map(\.day))
+        let day = LedgerDay(containing: selectedDate, calendar: calendar)
+        let note = store.document.dailyNote(for: day)
         return VStack(alignment: .leading, spacing: 15) {
-            rangeSelector(title: month.start.formatted(.dateTime.month(.wide).year()),
+            rangeSelector(title: formatted(month.start, .dateTime.month(.wide).year()),
                           previous: { moveSelected(.month, -1) }, next: { moveSelected(.month, 1) })
             TintedCard {
                 VStack(spacing: 8) {
@@ -165,8 +182,11 @@ struct ContentView: View {
                             if index < offset {
                                 Color.clear.frame(height: 46).accessibilityHidden(true)
                             } else if let date = calendar.date(byAdding: .day, value: index - offset, to: month.start) {
-                                let minutes = (grouped[date] ?? []).reduce(0) { $0 + $1.workedMinutes }
-                                calendarCell(date, minutes: minutes)
+                                let slices = grouped[calendar.startOfDay(for: date)] ?? []
+                                let minutes = slices.reduce(0) { $0 + $1.workedMinutes }
+                                let hasPendingBreak = slices.contains { $0.pendingBreakMinutes > 0 }
+                                calendarCell(date, minutes: minutes, hasPendingBreak: hasPendingBreak,
+                                             hasNote: noteDays.contains(LedgerDay(containing: date, calendar: calendar)))
                             }
                         }
                     }
@@ -175,15 +195,15 @@ struct ContentView: View {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Month total").font(.caption).foregroundStyle(Theme.secondary)
-                    Text(ViewFormat.duration(monthReport.workedMinutes)).font(.headline.monospacedDigit())
+                    Text(ViewFormat.worked(monthReport.workedMinutes, pendingBreakMinutes: monthReport.pendingBreakMinutes)).font(.headline.monospacedDigit())
                 }
                 Spacer()
                 Text(ViewFormat.money(monthReport.earnedCents)).font(.title3.bold()).foregroundStyle(Theme.accent)
             }.padding(14).background(Theme.panel, in: RoundedRectangle(cornerRadius: 12))
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(selectedDate.formatted(.dateTime.weekday(.wide).month(.abbreviated).day())).font(.headline)
-                    Text("\(ViewFormat.duration(dayReport.workedMinutes)) · \(ViewFormat.money(dayReport.earnedCents))")
+                    Text(formatted(selectedDate, .dateTime.weekday(.wide).month(.abbreviated).day())).font(.headline)
+                    Text("\(ViewFormat.worked(dayReport.workedMinutes, pendingBreakMinutes: dayReport.pendingBreakMinutes)) · \(ViewFormat.money(dayReport.earnedCents))")
                         .font(.subheadline).foregroundStyle(Theme.secondary)
                 }
                 Spacer()
@@ -194,29 +214,39 @@ struct ContentView: View {
                     Text("No shifts on this date").font(.subheadline).foregroundStyle(Theme.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading).padding(16)
                 }
-                ForEach(dayReport.rows, id: \.shift.id) { row in
-                    shiftRow(row.shift)
-                    if row.shift.id != dayReport.rows.last?.shift.id { Divider().padding(.leading, 12) }
+                ForEach(dayReport.slices) { slice in
+                    shiftRow(slice)
+                    if slice.id != dayReport.slices.last?.id { Divider().padding(.leading, 12) }
                 }
             }.background(Theme.panel, in: RoundedRectangle(cornerRadius: 14))
+            allocationNotice(dayReport)
+            if let note {
+                Text(note.text).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Button { noteRoute = NoteRoute(day: day) } label: {
+                Label(note == nil ? "Add daily note" : "Edit daily note", systemImage: "note.text")
+            }.buttonStyle(.bordered)
             Button("Jump to today") { selectedDate = Date() }.font(.subheadline.weight(.semibold))
         }
     }
 
-    private func calendarCell(_ date: Date, minutes: Int) -> some View {
+    private func calendarCell(_ date: Date, minutes: Int, hasPendingBreak: Bool, hasNote: Bool) -> some View {
         let chosen = calendar.isDate(date, inSameDayAs: selectedDate)
         let today = calendar.isDateInToday(date)
         return Button { selectedDate = date } label: {
             VStack(spacing: 3) {
-                Text(date.formatted(.dateTime.day())).font(.subheadline.weight(chosen || today ? .bold : .medium))
-                Text(minutes == 0 ? "–" : compactDuration(minutes))
+                HStack(spacing: 2) {
+                    Text(formatted(date, .dateTime.day())).font(.subheadline.weight(chosen || today ? .bold : .medium))
+                    if hasNote { Circle().frame(width: 4, height: 4) }
+                }
+                Text(minutes == 0 ? "–" : (hasPendingBreak ? "≤" : "") + compactDuration(minutes))
                     .font(.system(size: 9, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.7)
             }
             .foregroundStyle(chosen ? Theme.background : (minutes > 0 || today ? Theme.accent : Theme.secondary))
             .frame(maxWidth: .infinity, minHeight: 46)
             .background(chosen ? Theme.accent : (minutes > 0 ? Theme.elevated : Color.clear), in: RoundedRectangle(cornerRadius: 9))
         }.buttonStyle(.plain)
-        .accessibilityLabel("\(date.formatted(date: .complete, time: .omitted)), \(ViewFormat.duration(minutes))")
+        .accessibilityLabel("\(formatted(date, .dateTime.weekday(.wide).month(.wide).day().year())), \(ViewFormat.worked(minutes, pendingBreakMinutes: hasPendingBreak ? 1 : 0))\(hasNote ? ", daily note" : "")")
         .accessibilityAddTraits(chosen ? [.isSelected] : [])
     }
 
@@ -228,12 +258,15 @@ struct ContentView: View {
 
     private var reportsScreen: some View {
         let report = currentReport
-        let dayGroups = Dictionary(grouping: report.rows, by: { calendar.startOfDay(for: $0.shift.start) })
+        let dayGroups = Dictionary(grouping: report.slices, by: \.day)
+        let daysWorked = dayGroups.values.filter { slices in slices.contains { $0.workedMinutes > 0 } }.count
         return VStack(alignment: .leading, spacing: 15) {
             Picker("Report period", selection: $reportPeriod) {
                 ForEach(ReportPeriod.allCases) { period in Text(period.rawValue).tag(period) }
             }.pickerStyle(.segmented)
-            rangeSelector(title: rangeTitle(report.range), previous: { moveReport(-1) }, next: { moveReport(1) })
+            if reportPeriod != .all {
+                rangeSelector(title: rangeTitle(report.range), previous: { moveReport(-1) }, next: { moveReport(1) })
+            }
             if reportPeriod == .payPeriod && settings.payPeriodAnchor == nil {
                 Text("Default two-week cycle. Set your employer's pay-period start in Settings.")
                     .font(.footnote).foregroundStyle(Theme.secondary)
@@ -243,15 +276,20 @@ struct ContentView: View {
                 VStack(spacing: 12) {
                     detailLine("Regular time", ViewFormat.duration(report.regularMinutes))
                     detailLine("Overtime", ViewFormat.duration(report.overtimeMinutes))
-                    detailLine("Days worked", "\(dayGroups.count)")
-                    detailLine("Shift records", "\(report.rows.count)")
+                    detailLine("Days with recorded work", "\(daysWorked)")
+                    detailLine("Shift records", "\(report.shiftCount)")
                     Divider()
-                    detailLine("Payment received", ViewFormat.money(report.receivedCents))
-                    detailLine("Remaining balance", ViewFormat.money(report.outstandingCents))
+                    detailLine("Additional compensation", ViewFormat.money(report.financial.additionalCompensationCents))
+                    detailLine("Reimbursable expenses", ViewFormat.money(report.financial.reimbursableExpensesCents))
+                    detailLine("Non-reimbursable expenses", ViewFormat.money(report.financial.nonReimbursableExpensesCents))
+                    detailLine("Payments received", ViewFormat.money(report.receivedCents))
                 }
             }
+            Button { showFinancialLedger = true } label: {
+                Label("Financial ledger", systemImage: "list.bullet")
+            }.buttonStyle(.bordered)
             Button { prepareCSV() } label: {
-                Label("Export CSV", systemImage: "square.and.arrow.up").font(.headline)
+                Label(reportPeriod == .all ? "Export all records as CSV" : "Export CSV", systemImage: "square.and.arrow.up").font(.headline)
                     .frame(maxWidth: .infinity).padding(.vertical, 13)
                     .foregroundStyle(Theme.background).background(Theme.accent, in: RoundedRectangle(cornerRadius: 13))
             }.buttonStyle(.plain)
@@ -259,15 +297,14 @@ struct ContentView: View {
             if report.rows.isEmpty {
                 Text("No shifts in this period").font(.subheadline).foregroundStyle(Theme.secondary)
             } else {
-                VStack(spacing: 0) {
+                LazyVStack(spacing: 0) {
                     ForEach(dayGroups.keys.sorted(), id: \.self) { day in
-                        let rows = dayGroups[day] ?? []
-                        dayGroup(day, shifts: rows.map(\.shift), minutes: rows.reduce(0) { $0 + $1.workedMinutes }, isCalendar: true)
+                        dayGroup(day, slices: dayGroups[day] ?? [], allowsAdding: false)
                         Divider().padding(.leading, 12)
                     }
                 }.background(Theme.panel, in: RoundedRectangle(cornerRadius: 16))
             }
-            Text("Pay is estimated at your current rate. Weekly overtime is allocated to shifts in order; overnight work belongs to its start date. No history paywall.")
+            Text("Wages are estimated at your current rate.")
                 .font(.footnote).foregroundStyle(Theme.secondary)
         }
     }
@@ -284,14 +321,21 @@ struct ContentView: View {
         let report = currentReport
         exportFile = CSVReportFile(contents: TimeMath.csvReport(store.document, report: report, calendar: calendar))
         let fmt = DateFormatter(); fmt.locale = Locale(identifier: "en_US_POSIX"); fmt.dateFormat = "yyyy-MM-dd"
-        exportName = "SplitHours-\(fmt.string(from: report.range.start))"
+        exportName = reportPeriod == .all ? "SplitHours-all-records" : "SplitHours-\(fmt.string(from: report.range.start))"
         isExporting = true
+    }
+
+    private func formatted(_ date: Date, _ style: Date.FormatStyle) -> String {
+        var style = style
+        style.calendar = calendar
+        style.timeZone = calendar.timeZone
+        return date.formatted(style)
     }
 
     private func rangeTitle(_ range: DateInterval) -> String {
         let last = calendar.date(byAdding: .day, value: -1, to: range.end) ?? range.start
-        if calendar.isDate(range.start, inSameDayAs: last) { return range.start.formatted(.dateTime.month(.abbreviated).day().year()) }
-        return "\(range.start.formatted(.dateTime.month(.abbreviated).day())) – \(last.formatted(.dateTime.month(.abbreviated).day().year()))"
+        if calendar.isDate(range.start, inSameDayAs: last) { return formatted(range.start, .dateTime.month(.abbreviated).day().year()) }
+        return "\(formatted(range.start, .dateTime.month(.abbreviated).day())) – \(formatted(last, .dateTime.month(.abbreviated).day().year()))"
     }
 
     private func rangeSelector(title: String, previous: @escaping () -> Void, next: @escaping () -> Void) -> some View {
@@ -310,22 +354,21 @@ struct ContentView: View {
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 5) {
                         Text("HOURS WORKED").font(.caption2.bold()).tracking(0.7).foregroundStyle(Theme.secondary)
-                        Text(ViewFormat.duration(report.workedMinutes)).font(.system(.title, design: .rounded, weight: .bold)).monospacedDigit()
+                        Text(ViewFormat.worked(report.workedMinutes, pendingBreakMinutes: report.pendingBreakMinutes)).font(.system(.title, design: .rounded, weight: .bold)).monospacedDigit()
                     }.frame(maxWidth: .infinity, alignment: .leading)
                     VStack(alignment: .trailing, spacing: 5) {
-                        Text("EST. EARNED").font(.caption2.bold()).tracking(0.7).foregroundStyle(Theme.secondary)
+                        Text("EST. WAGES").font(.caption2.bold()).tracking(0.7).foregroundStyle(Theme.secondary)
                         Text(ViewFormat.money(report.earnedCents)).font(.system(.title2, design: .rounded, weight: .bold)).foregroundStyle(Theme.accent).monospacedDigit()
                     }.frame(maxWidth: .infinity, alignment: .trailing)
                 }
                 Divider()
                 HStack {
-                    Text("\(report.rows.count) shifts · \(ViewFormat.duration(report.overtimeMinutes)) OT")
+                    Text("\(report.shiftCount) shifts · \(ViewFormat.duration(report.overtimeMinutes)) OT")
                     Spacer()
                     Text("Before taxes")
                 }.font(.caption).foregroundStyle(Theme.secondary)
-                if report.receivedCents != 0 {
-                    detailLine("Remaining balance", ViewFormat.money(report.outstandingCents)).font(.subheadline)
-                }
+                detailLine("Outstanding balance", ViewFormat.money(report.outstandingCents)).font(.subheadline)
+                allocationNotice(report)
             }
         }
     }
@@ -334,38 +377,61 @@ struct ContentView: View {
         HStack { Text(label).foregroundStyle(Theme.secondary); Spacer(); Text(value).monospacedDigit().fontWeight(.medium) }
     }
 
-    private func dayGroup(_ date: Date, shifts: [Shift], minutes: Int, isCalendar: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 9) {
-                Text(date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day()))
-                    .font(.subheadline.weight(.semibold))
-                Spacer(minLength: 4)
-                Text(ViewFormat.duration(minutes)).font(.subheadline.monospacedDigit().weight(.medium)).foregroundStyle(minutes > 0 ? Theme.accent : Theme.secondary)
-                if !isCalendar {
-                    Button { addShift(date) } label: { Image(systemName: "plus.circle").font(.title3).frame(width: 44, height: 44) }
-                        .accessibilityLabel("Add shift on \(date.formatted(date: .complete, time: .omitted))")
-                }
-            }.padding(.leading, 13).padding(.trailing, isCalendar ? 13 : 3).frame(minHeight: 46)
-            ForEach(shifts) { shift in shiftRow(shift) }
+    @ViewBuilder
+    private func allocationNotice(_ report: PeriodTotals) -> some View {
+        if report.pendingBreakMinutes > 0 {
+            Text("Up to \(report.pendingBreakMinutes) unpaid minutes are pending because an imported break has no times. Hours and estimated wages may be higher until you enter the break times.")
+                .font(.footnote).foregroundStyle(Theme.secondary)
+        }
+        if report.hasUnresolvedOvertime {
+            Text("Some overtime is pending until the imported break times are entered.")
+                .font(.footnote).foregroundStyle(Theme.secondary)
         }
     }
 
-    private func shiftRow(_ shift: Shift) -> some View {
-        Button {
+    private func dayGroup(_ date: Date, slices: [ShiftSlice], allowsAdding: Bool) -> some View {
+        let minutes = slices.reduce(0) { $0 + $1.workedMinutes }
+        let pending = slices.reduce(0) { $0 + $1.pendingBreakMinutes }
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 9) {
+                Text(formatted(date, .dateTime.weekday(.abbreviated).month(.abbreviated).day()))
+                    .font(.subheadline.weight(.semibold))
+                Spacer(minLength: 4)
+                Text(ViewFormat.worked(minutes, pendingBreakMinutes: pending))
+                    .font(.subheadline.monospacedDigit().weight(.medium))
+                    .foregroundStyle(minutes > 0 ? Theme.accent : Theme.secondary)
+                if allowsAdding {
+                    Button { addShift(date) } label: { Image(systemName: "plus.circle").font(.title3).frame(width: 44, height: 44) }
+                        .accessibilityLabel("Add shift on \(formatted(date, .dateTime.weekday(.wide).month(.wide).day().year()))")
+                }
+            }.padding(.leading, 13).padding(.trailing, allowsAdding ? 3 : 13).frame(minHeight: 46)
+            ForEach(slices) { shiftRow($0) }
+        }
+    }
+
+    private func shiftRow(_ slice: ShiftSlice) -> some View {
+        let shift = slice.shift
+        let details = [
+            shift.start < slice.start ? "Continued shift" : (shift.end > slice.end ? "Overnight shift" : ""),
+            slice.pendingBreakMinutes > 0 ? "Break time pending" :
+                (slice.unpaidBreakMinutes > 0 ? "\(slice.unpaidBreakMinutes)m break" : ""),
+            shift.notes
+        ].filter { !$0.isEmpty }.joined(separator: " · ")
+        return Button {
             editorRoute = EditorRoute(existingShift: shift, date: shift.start)
         } label: {
             HStack(spacing: 9) {
                 RoundedRectangle(cornerRadius: 2).fill(Theme.accent).frame(width: 3, height: 26)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("\(shift.start.formatted(date: .omitted, time: .shortened)) – \(shift.end.formatted(date: .omitted, time: .shortened))")
+                    Text("\(slice.start.formatted(date: .omitted, time: .shortened)) – \(slice.end.formatted(date: .omitted, time: .shortened))")
                         .font(.subheadline.weight(.medium)).foregroundStyle(Theme.foreground)
-                    if !calendar.isDate(shift.start, inSameDayAs: shift.end) || shift.unpaidBreakMinutes > 0 || !shift.notes.isEmpty {
-                        Text([!calendar.isDate(shift.start, inSameDayAs: shift.end) ? "Next day" : "", shift.unpaidBreakMinutes > 0 ? "\(shift.unpaidBreakMinutes)m break" : "", shift.notes].filter { !$0.isEmpty }.joined(separator: " · "))
-                            .font(.caption).foregroundStyle(Theme.secondary).lineLimit(2)
+                    if !details.isEmpty {
+                        Text(details).font(.caption).foregroundStyle(Theme.secondary).lineLimit(2)
                     }
                 }
                 Spacer(minLength: 4)
-                Text(ViewFormat.duration(TimeMath.minutes(for: shift))).font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary)
+                Text(ViewFormat.worked(slice.workedMinutes, pendingBreakMinutes: slice.pendingBreakMinutes))
+                    .font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary)
                 Image(systemName: "chevron.right").font(.caption2).foregroundStyle(Theme.secondary)
             }.padding(.horizontal, 13).padding(.vertical, 11).frame(minHeight: 44).contentShape(Rectangle())
         }.buttonStyle(.plain)

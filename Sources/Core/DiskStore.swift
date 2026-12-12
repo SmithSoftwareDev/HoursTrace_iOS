@@ -1,27 +1,32 @@
 import Foundation
 
-/// Foundation-only, testable persistence layer. Never silently ignores a corrupt or externally edited file.
+/// Local JSON persistence. Writes serialize within the process, and ordinary edits
+/// compare the current on-disk bytes before atomically replacing the working file.
 public enum DiskStore {
+    private static let writeLock = NSLock()
+
     public static func workingFile(in directory: URL) -> URL {
         directory.appendingPathComponent("timesheet.json")
     }
+
     public static func previousFile(in directory: URL) -> URL {
         directory.appendingPathComponent("previous-timesheet.json")
     }
+
     public static func previousExists(in directory: URL) -> Bool {
         FileManager.default.fileExists(atPath: previousFile(in: directory).path)
     }
 
     public static func bootstrap(in directory: URL) throws -> (document: TimesheetDocument, bytes: Data) {
+        writeLock.lock()
+        defer { writeLock.unlock() }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let url = workingFile(in: directory)
-        if FileManager.default.fileExists(atPath: url.path) {
-            let bytes = try Data(contentsOf: url)
+        if let bytes = try readIfPresent(url) {
             return (try JSONCodec.decode(bytes), bytes)
         }
-        // If previous data existed, a missing primary may represent deletion/corruption.
-        // Never treat that as a brand-new empty timesheet without user authorization.
-        guard !previousExists(in: directory) else {
+        // A missing primary with an existing snapshot requires explicit recovery.
+        guard try readIfPresent(previousFile(in: directory)) == nil else {
             throw TimesheetError.invalid("The working file is missing. Recover the previous local version or restore a backup.")
         }
         let initial = TimesheetDocument()
@@ -39,19 +44,23 @@ public enum DiskStore {
     public static func save(_ candidate: TimesheetDocument, in directory: URL,
                             expectedBytes: Data?, allowReplacement: Bool = false) throws -> Data {
         let next = try JSONCodec.encode(candidate)
+        writeLock.lock()
+        defer { writeLock.unlock() }
+
         let working = workingFile(in: directory)
+        let actual = try readIfPresent(working)
         if !allowReplacement {
             guard let expectedBytes else {
                 throw TimesheetError.invalid("No verified working data is loaded.")
             }
-            let actual = try Data(contentsOf: working)
             guard actual == expectedBytes else {
                 throw TimesheetError.invalid("The working file changed outside the app. Reload it before saving.")
             }
         }
-        // Never replace the previous-good snapshot with unvalidated/unknown bytes.
-        if let expectedBytes, (try? JSONCodec.decode(expectedBytes)) != nil {
-            try expectedBytes.write(to: previousFile(in: directory), options: .atomic)
+        // Snapshot the actual working file, including edits made since it was loaded.
+        // An invalid or missing primary must never replace the previous-good snapshot.
+        if let actual, (try? JSONCodec.decode(actual)) != nil {
+            try actual.write(to: previousFile(in: directory), options: .atomic)
         }
         try next.write(to: working, options: .atomic)
         return next
@@ -59,5 +68,13 @@ public enum DiskStore {
 
     public static func previousVersion(in directory: URL) throws -> TimesheetDocument {
         try JSONCodec.decode(Data(contentsOf: previousFile(in: directory)))
+    }
+
+    private static func readIfPresent(_ url: URL) throws -> Data? {
+        do {
+            return try Data(contentsOf: url)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return nil
+        }
     }
 }

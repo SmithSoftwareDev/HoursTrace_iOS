@@ -8,8 +8,8 @@ struct ShiftEditorView: View {
 
     @State private var start: Date
     @State private var end: Date
-    @State private var breakMinutes: String
-    @State private var received: String
+    @State private var unpaidBreaks: [WorkBreak]
+    @State private var keepsLegacyBreak: Bool
     @State private var notes: String
     @State private var showDeleteConfirmation = false
     @State private var inlineError: String?
@@ -19,33 +19,35 @@ struct ShiftEditorView: View {
         self.store = store
         self.existingShift = existingShift
         self.suggestedDate = suggestedDate
-        let cal = Calendar.current
+        let cal = Calendar.current.ledgerCalendar
         let base = cal.startOfDay(for: suggestedDate)
         let fallbackStart = cal.date(byAdding: .hour, value: 9, to: base) ?? suggestedDate
         let fallbackEnd = cal.date(byAdding: .hour, value: 3, to: fallbackStart) ?? suggestedDate
         _start = State(initialValue: existingShift?.start ?? fallbackStart)
         _end = State(initialValue: existingShift?.end ?? fallbackEnd)
-        _breakMinutes = State(initialValue: String(existingShift?.unpaidBreakMinutes ?? 0))
-        _received = State(initialValue: ViewFormat.rateText(existingShift?.receivedCents ?? 0))
+        _unpaidBreaks = State(initialValue: existingShift?.unpaidBreaks ?? [])
+        _keepsLegacyBreak = State(initialValue: (existingShift?.legacyBreakMinutes ?? 0) > 0)
         _notes = State(initialValue: existingShift?.notes ?? "")
     }
 
+    private var draft: Shift {
+        Shift(id: existingShift?.id ?? UUID(), start: start, end: end,
+              unpaidBreaks: unpaidBreaks, notes: notes,
+              legacyBreakMinutes: keepsLegacyBreak ? (existingShift?.legacyBreakMinutes ?? 0) : 0)
+    }
+
     private var previewText: String {
-        let sample = Shift(id: existingShift?.id ?? UUID(), start: start, end: end,
-                           unpaidBreakMinutes: Int(breakMinutes) ?? -1, receivedCents: 0,
-                           notes: notes)
-        if (try? TimeMath.validate(sample)) != nil {
-            return ViewFormat.duration(TimeMath.minutes(for: sample))
-        }
-        return "Check times and break"
+        let shift = draft
+        guard (try? TimeMath.validate(shift)) != nil else { return "Check times and breaks" }
+        return ViewFormat.duration(TimeMath.minutes(for: shift))
     }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    DatePicker("Start", selection: $start, displayedComponents: [.date, .hourAndMinute])
-                    DatePicker("End", selection: $end, displayedComponents: [.date, .hourAndMinute])
+                    dateTimePicker("Start", selection: $start)
+                    dateTimePicker("End", selection: $end)
                     HStack {
                         Text("Worked")
                         Spacer()
@@ -54,29 +56,33 @@ struct ShiftEditorView: View {
                             .fontWeight(.bold)
                     }
                 } header: { Text("Shift times") } footer: {
-                    Text("For overnight work, set End to the following date. The shift counts toward the date it started.")
+                    Text("For overnight work, set End to the following date. Hours are split at midnight.")
+                }
+                Section("Unpaid breaks") {
+                    if keepsLegacyBreak {
+                        Text("\(existingShift?.legacyBreakMinutes ?? 0) minutes imported without times")
+                        Button("Replace legacy break with times") {
+                            keepsLegacyBreak = false
+                            addBreak()
+                        }
+                    } else {
+                        ForEach($unpaidBreaks) { $item in
+                            VStack(alignment: .leading, spacing: 8) {
+                                dateTimePicker("Break start", selection: $item.start)
+                                dateTimePicker("Break end", selection: $item.end)
+                                Button("Remove break", role: .destructive) {
+                                    let id = item.id
+                                    unpaidBreaks.removeAll { $0.id == id }
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                        }
+                        Button("Add unpaid break") { addBreak() }
+                    }
                 }
                 Section("Details") {
-                    HStack {
-                        Text("Unpaid break")
-                        Spacer()
-                        TextField("Minutes", text: $breakMinutes)
-                            .keyboardType(.numberPad)
-                            .multilineTextAlignment(.trailing)
-                            .frame(maxWidth: 90)
-                        Text("min").foregroundStyle(Theme.secondary)
-                    }
-                    HStack {
-                        Text("Payment received")
-                        Spacer()
-                        Text("$").foregroundStyle(Theme.secondary)
-                        TextField("0.00", text: $received)
-                            .keyboardType(.decimalPad)
-                            .multilineTextAlignment(.trailing)
-                            .frame(maxWidth: 110)
-                    }
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Notes (optional)")
+                        Text("Shift notes (optional)")
                         TextField("What did you work on?", text: $notes, axis: .vertical)
                             .lineLimit(2...5)
                     }
@@ -135,6 +141,7 @@ struct ShiftEditorView: View {
                 Text("Your other shifts will remain saved.")
             }
         }
+        .environment(\.calendar, Calendar.current.ledgerCalendar)
         .tint(Theme.accent)
         .preferredColorScheme(.dark)
     }
@@ -142,27 +149,19 @@ struct ShiftEditorView: View {
     private func saveShift(addAnother: Bool = false) {
         inlineError = nil
         savedMessage = nil
-        guard let breakValue = Int(breakMinutes.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-            inlineError = "Enter a whole number of unpaid break minutes."
-            return
-        }
-        guard let receivedValue = ViewFormat.parseCents(received) else {
-            inlineError = "Enter a valid received amount (for example, 0.00 or 25.50)."
-            return
-        }
         do {
-            let shift = Shift(id: existingShift?.id ?? UUID(), start: start, end: end,
-                              unpaidBreakMinutes: breakValue, receivedCents: receivedValue,
-                              notes: notes.trimmingCharacters(in: .whitespacesAndNewlines))
-            try store.upsert(shift)
+            let shift = draft
+            try store.upsert(shift, replacing: existingShift)
             if addAnother {
-                let cal = Calendar.current
+                let cal = Calendar.current.ledgerCalendar
                 let day = cal.startOfDay(for: shift.start)
                 // Remain on the same day, with an adjacent-time suggestion when possible.
                 let nextStart = cal.isDate(shift.end, inSameDayAs: shift.start) ? shift.end : (cal.date(byAdding: .hour, value: 9, to: day) ?? day)
                 start = nextStart
                 end = cal.date(byAdding: .hour, value: 3, to: nextStart) ?? nextStart
-                breakMinutes = "0"; received = "0.00"; notes = ""
+                unpaidBreaks = []
+                keepsLegacyBreak = false
+                notes = ""
                 savedMessage = "Shift saved. Enter another interval for the same date."
             } else { dismiss() }
         } catch {
@@ -170,10 +169,26 @@ struct ShiftEditorView: View {
         }
     }
 
+    @ViewBuilder
+    private func dateTimePicker(_ label: String, selection: Binding<Date>) -> some View {
+        let value = selection.wrappedValue
+        DatePicker(label, selection: selection, displayedComponents: [.date, .hourAndMinute])
+        if let alternate = TimeMath.alternateOccurrence(of: value) {
+            let occurrence = alternate > value ? "second" : "first"
+            Button("Use \(occurrence) occurrence of \(label.lowercased()) time") {
+                selection.wrappedValue = alternate
+            }.buttonStyle(.borderless)
+        }
+    }
+
+    private func addBreak() {
+        unpaidBreaks.append(WorkBreak(start: start, end: start))
+    }
+
     private func deleteShift() {
-        guard let id = existingShift?.id else { return }
+        guard let existingShift else { return }
         do {
-            try store.delete(id: id)
+            try store.delete(existingShift)
             dismiss()
         } catch { inlineError = error.localizedDescription }
     }

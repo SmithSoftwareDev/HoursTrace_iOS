@@ -19,15 +19,15 @@ final class TimesheetTests: XCTestCase {
         date(2026, 11, 9, hour, minute)
     }
     private func shift(_ start: Date, _ end: Date, breakMins: Int = 0,
-                       paid: Int = 0, id: UUID = UUID(), notes: String = "") -> Shift {
-        Shift(id: id, start: start, end: end, unpaidBreakMinutes: breakMins,
-              receivedCents: paid, notes: notes)
+                       id: UUID = UUID(), notes: String = "") -> Shift {
+        Shift(id: id, start: start, end: end, notes: notes, legacyBreakMinutes: breakMins)
     }
     private func data(_ shifts: [Shift], rate: Int = 1500,
-                      monday: Bool = false, overtime: Bool = false) -> TimesheetDocument {
+                      monday: Bool = false, overtime: Bool = false,
+                      transactions: [FinancialTransaction] = []) -> TimesheetDocument {
         TimesheetDocument(settings: JobSettings(jobName: "Office", hourlyRateCents: rate,
                                                 weekStartsMonday: monday,
-                                                overtimeAfter40Hours: overtime), shifts: shifts)
+                                                overtimeAfter40Hours: overtime), shifts: shifts, transactions: transactions)
     }
     func testEmptyDocumentIsValid() throws { try TimeMath.validate(TimesheetDocument()) }
     func testSplitShiftsSixHoursAndNinetyDollars() throws {
@@ -45,14 +45,16 @@ final class TimesheetTests: XCTestCase {
         try TimeMath.validate(x)
         XCTAssertEqual(TimeMath.minutes(for: x), 450)
     }
-    func testOvernightAttributedToStartDate() throws {
-        let x = shift(date(2026, 11, 7, 22), date(2026, 11, 8, 2), breakMins: 30)
+    func testOvernightAllocatesAtWorkweekBoundary() throws {
+        let x = shift(date(2026, 11, 7, 22), date(2026, 11, 8, 2))
         let doc = data([x])
-        XCTAssertEqual(TimeMath.minutes(for: x), 210)
+        try TimeMath.validate(doc)
+        XCTAssertEqual(TimeMath.minutes(for: x), 240)
         let prev = TimeMath.weekTotals(doc, containing: date(2026, 11, 7, 12), calendar: chicago)
-        XCTAssertEqual(prev.workedMinutes, 210)
+        XCTAssertEqual(prev.workedMinutes, 120)
         let next = TimeMath.weekTotals(doc, containing: date(2026, 11, 8, 12), calendar: chicago)
-        XCTAssertEqual(next.workedMinutes, 0)
+        XCTAssertEqual(next.workedMinutes, 120)
+        XCTAssertEqual(prev.days.last?.shifts.first?.id, next.days.first?.shifts.first?.id)
     }
     func testAdjacentShiftsValid() throws {
         try TimeMath.validate(data([
@@ -107,7 +109,9 @@ final class TimesheetTests: XCTestCase {
         XCTAssertEqual(sum.earnedCents, 62400)
     }
     func testReceivedPaymentsDoNotReduceHours() throws {
-        let doc = data([shift(date(9), date(12), paid: 2500)])
+        let payment = FinancialTransaction(day: LedgerDay(containing: date(9), calendar: chicago),
+                                           category: .paymentReceived, description: "Partial payment", amountCents: 2500)
+        let doc = data([shift(date(9), date(12))], transactions: [payment])
         let total = TimeMath.weekTotals(doc, containing: date(9), calendar: chicago)
         XCTAssertEqual(total.workedMinutes, 180)
         XCTAssertEqual(total.earnedCents, 4500)
@@ -124,7 +128,9 @@ final class TimesheetTests: XCTestCase {
         XCTAssertEqual(TimeMath.minutes(for:x),60)
     }
     func testJSONRoundTrip() throws {
-        let original = data([shift(date(9),date(12),paid:1200, notes:"Remote support")])
+        let payment = FinancialTransaction(day: LedgerDay(containing: date(9), calendar: chicago),
+                                           category: .paymentReceived, description: "Partial payment", amountCents: 1200)
+        let original = data([shift(date(9), date(12), notes: "Remote support")], transactions: [payment])
         let encoded = try JSONCodec.encode(original)
         let decoded = try JSONCodec.decode(encoded)
         XCTAssertEqual(original, decoded)
@@ -133,7 +139,7 @@ final class TimesheetTests: XCTestCase {
         XCTAssertThrowsError(try JSONCodec.decode(Data("not-json".utf8)))
     }
     func testUnsupportedSchemaCannotImport() throws {
-        let text = #"{"schemaVersion":2,"settings":{},"shifts":[]}"#
+        let text = #"{"schemaVersion":99,"settings":{},"shifts":[]}"#
         XCTAssertThrowsError(try JSONCodec.decode(Data(text.utf8)))
     }
     func testLegacyWebBackupImportsSplitShifts() throws {
@@ -298,18 +304,23 @@ final class PeriodReportTests: XCTestCase {
     private func d(_ year: Int, _ month: Int, _ day: Int, _ hour: Int = 0, _ minute: Int = 0) -> Date {
         calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))!
     }
-    private func session(_ start: Date, _ minutes: Int, unpaid: Int = 0, received: Int = 0, notes: String = "") -> Shift {
-        Shift(start: start, end: start.addingTimeInterval(Double(minutes * 60)), unpaidBreakMinutes: unpaid, receivedCents: received, notes: notes)
+    private func session(_ start: Date, _ minutes: Int, notes: String = "") -> Shift {
+        Shift(start: start, end: start.addingTimeInterval(Double(minutes * 60)), notes: notes)
     }
-    private func document(_ shifts: [Shift], overtime: Bool = false, anchor: Date? = nil, rate: Int = 1500) -> TimesheetDocument {
+    private func document(_ shifts: [Shift], overtime: Bool = false, anchor: Date? = nil, rate: Int = 1500,
+                          transactions: [FinancialTransaction] = []) -> TimesheetDocument {
         TimesheetDocument(settings: JobSettings(jobName: "Office", hourlyRateCents: rate, weekStartsMonday: true,
-                                               overtimeAfter40Hours: overtime, payPeriodAnchor: anchor), shifts: shifts)
+                                               overtimeAfter40Hours: overtime, payPeriodAnchor: anchor),
+                          shifts: shifts, transactions: transactions)
     }
     private func report(_ doc: TimesheetDocument, _ kind: ReportPeriod, _ date: Date) -> PeriodTotals {
         TimeMath.report(doc, period: kind, containing: date, calendar: calendar)
     }
     func testDayIncludesEverySplitShift() throws {
-        let doc = document([session(d(2026,11,9,9),180), session(d(2026,11,9,14),180, received:2500), session(d(2026,11,10,9),120)])
+        let payment = FinancialTransaction(day: LedgerDay(containing: d(2026,11,9), calendar: calendar),
+                                           category: .paymentReceived, description: "Partial payment", amountCents: 2500)
+        let doc = document([session(d(2026,11,9,9),180), session(d(2026,11,9,14),180), session(d(2026,11,10,9),120)],
+                           transactions: [payment])
         try TimeMath.validate(doc)
         let r = report(doc,.day,d(2026,11,9,12))
         XCTAssertEqual(r.rows.count,2)
@@ -318,13 +329,18 @@ final class PeriodReportTests: XCTestCase {
         XCTAssertEqual(r.receivedCents,2500)
         XCTAssertEqual(r.outstandingCents,6500)
     }
-    func testMonthBoundaryUsesStartDateAndHalfOpenRange() {
-        let doc = document([session(d(2026,10,31,23),180), session(d(2026,11,1,9),120), session(d(2026,11,30,22),180,unpaid:30), session(d(2026,12,1,2),60)])
+    func testMonthBoundarySplitsShiftsAndUsesHalfOpenRange() throws {
+        let item = WorkBreak(start: d(2026,11,30,22,30), end: d(2026,11,30,23))
+        let overnight = Shift(start: d(2026,11,30,22), end: d(2026,12,1,1), unpaidBreaks: [item])
+        let doc = document([session(d(2026,10,31,23),180), session(d(2026,11,1,9),120),
+                            overnight, session(d(2026,12,1,1),60)])
+        try TimeMath.validate(doc)
         let r = report(doc,.month,d(2026,11,15))
         XCTAssertEqual(r.range.start,d(2026,11,1))
         XCTAssertEqual(r.range.end,d(2026,12,1))
-        XCTAssertEqual(r.rows.count,2)
-        XCTAssertEqual(r.workedMinutes,270)
+        XCTAssertEqual(r.rows.count,3)
+        XCTAssertEqual(r.rows.map(\.workedMinutes),[120,120,90])
+        XCTAssertEqual(r.workedMinutes,330)
     }
     func testTwoWeekAnchorAndPreviousCycle() {
         let doc = document([],anchor:d(2026,11,9))
@@ -391,7 +407,7 @@ final class PeriodReportTests: XCTestCase {
         XCTAssertTrue(csv.contains("\"'@unsafe\""))
         XCTAssertTrue(csv.contains("\"'=1+1\""))
         XCTAssertTrue(csv.contains("\"quote, \"\"and\"\" newline\ntext\""))
-        XCTAssertTrue(csv.contains("360,360,0,15.00,90.00,0.00,90.00"))
+        XCTAssertTrue(csv.contains("360,360,0,15.00,90.00,0.00,0.00,0.00,0.00,90.00"))
     }
     func testCSVRoundingAllocationReconcilesToReportTotal() {
         let doc = document([session(d(2026,11,9,9),1),session(d(2026,11,9,14),1)],rate:1500)
@@ -399,15 +415,15 @@ final class PeriodReportTests: XCTestCase {
         let csv = String(decoding:TimeMath.csvReport(doc,report:r,calendar:calendar),as:UTF8.self)
         let rows = csv.components(separatedBy: "\r\n").filter { $0.hasPrefix("Shift,") || $0.hasPrefix("Total,") }
         XCTAssertEqual(rows.count,3)
-        XCTAssertTrue(rows[0].contains(",1,1,0,15.00,0.25,0.00,0.25,"))
-        XCTAssertTrue(rows[2].contains(",2,2,0,15.00,0.50,0.00,0.50,"))
+        XCTAssertTrue(rows[0].contains(",1,1,0,15.00,0.25,,,,,0.25,"))
+        XCTAssertTrue(rows[2].contains(",2,2,0,15.00,0.50,0.00,0.00,0.00,0.00,0.50,"))
         let fractional = document([session(d(2026,11,9,9),1),session(d(2026,11,9,14),1)],rate:1530)
         let rr = report(fractional,.week,d(2026,11,9))
         let output = String(decoding:TimeMath.csvReport(fractional,report:rr,calendar:calendar),as:UTF8.self)
         let records = output.components(separatedBy: "\r\n").filter { $0.hasPrefix("Shift,") || $0.hasPrefix("Total,") }
-        XCTAssertTrue(records[0].contains(",15.30,0.26,0.00,0.26,"))
-        XCTAssertTrue(records[1].contains(",15.30,0.25,0.00,0.25,"))
-        XCTAssertTrue(records[2].contains(",15.30,0.51,0.00,0.51,"))
+        XCTAssertTrue(records[0].contains(",15.30,0.26,,,,,0.26,"))
+        XCTAssertTrue(records[1].contains(",15.30,0.25,,,,,0.25,"))
+        XCTAssertTrue(records[2].contains(",15.30,0.51,0.00,0.00,0.00,0.00,0.51,"))
     }
     func testEmptyReportHasZeroTotals() {
         let r = report(document([]),.month,d(2026,11,1))

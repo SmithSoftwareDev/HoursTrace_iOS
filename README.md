@@ -1,45 +1,21 @@
-# SplitHours Native — SwiftUI iPhone App (v0.2)
+# SplitHours Native
 
-**Status: source-code candidate. Foundation logic tests pass; actual iOS build, signing, interface, and device storage need Xcode verification.** Do not rely on it for real paid work until the device acceptance test has passed.
+SplitHours is an offline SwiftUI work ledger for iPhone. Phase 1 is a source candidate. Xcode compilation, signing, and physical iPhone acceptance are required before using it for paid work.
 
-A small, original, entirely native SwiftUI application for **manually entered work hours**. No timers, websites, accounts, subscription, analytics, external dependencies, or application-generated network requests.
+## Work ledger
 
-## v0.2 update (December 2026)
-
-An original, calendar-oriented interface inspired by the feature set of HourKeep / Timesheet: Overtime Calculator (App Store ID 6814655650). Its listing was reviewed; its individual screenshot assets were not accessible. No proprietary source, assets, branding, or exact UI reproduction is included.
-
-- Three native tabs: **Timesheet**, **Calendar**, **Reports**. Settings and backups remain accessible through the gear button.
-- Compact weekly list, visible individual intervals, daily totals, and date-specific add controls.
-- Month calendar displays hours on each day. Select a date to inspect, add, or edit its shifts.
-- Reports cover day, week, two-week cycle, and month. All saved history is accessible; there is no 30-day restriction.
-- Set a known two-week pay-period anchor in Settings. The anchor aligns to the selected Sunday/Monday workweek start. Until configured, the app uses an illustrative fixed cycle beginning the week of January 4, 2026.
-- Reports use the existing weekly 40-hour overtime option; when a report begins midweek, earlier work in that week still counts toward the threshold. Report pay rounds once. CSV row estimates reconcile to the report's rounded total.
-- Export rectangular, spreadsheet-compatible CSV with dates, times, unpaid breaks, regular/overtime minutes, rate, estimated gross pay, payments, balance, notes, and total row. User-entered job names and notes are formula-injection guarded. Files export uses the system picker.
-- Save & add another shift keeps the editor open on the same day. A suggested adjacent start time can be changed manually. No timer, background activity, subscriptions, or paywall.
-- Original JSON working-file format remains schemaVersion 1 with an optional payPeriodAnchor field. Native v0.1 backups and legacy web v1 backups remain supported. Opening v0.2 data with an older app may discard the optional anchor if rewritten; retain a backup before downgrading.
-- Scope: one job, one current USD rate, optional weekly overtime. Multiple jobs, PDF, daily overtime rules, rounding policies, widgets, and reminders are not added in v0.2. Earlier payment-advance functionality is retained.
-
-## Included
-
-- Unlimited separate work periods per day (within a 50,000-record validation cap).
-- Work date/start/end using system date/time pickers; overnight shifts with the next day's end date.
-- Unpaid break (minutes), notes, and optional payment already received.
-- Automatic per-shift, per-day, and per-week worked-hour totals.
-- Adjustable job name, USD hourly rate, workweek start (Sunday/Monday), and optional 1.5× weekly overtime after 40 hours.
-- Estimated weekly earned, received, and outstanding amounts. The estimator is **not a payroll engine**.
-- Offline JSON auto-save to a single file, `timesheet.json`, in the app's Documents directory, with atomic writes and a previous-good local snapshot.
-- Files app access to the working JSON where iOS exposes the app's Documents folder: `On My iPhone → SplitHours`.
-- Explicit JSON backup via the native Files picker (On My iPhone or user-selected iCloud Drive), and full restore with confirmation.
-- Import of original SplitHours offline web-app v1 JSON backups. Old test-only Shortcuts JSON records are not accepted as whole-timesheet backups.
-- Dark charcoal/slate appearance with muted teal accents; built-in iOS date and time controls.
-- Minimum iOS 17; iPhone-only target. No third-party packages.
+- Enter dates and times manually for each shift. Add multiple shifts on the same day and record unpaid breaks with their own start and end times.
+- View hours and estimated wages by day, week, two-week cycle, month, or all records. The two-week anchor, current USD hourly rate, Sunday or Monday workweek start, and optional 1.5× weekly overtime remain configurable in Settings.
+- Add or edit a daily note in Calendar. The note belongs to the date and can be opened after its shifts are deleted.
+- Open **Reports → Financial ledger** to add, edit, or delete payments, additional compensation, and reimbursable or non-reimbursable expenses.
+- Export the selected report as CSV. Select **All** to export every shift, break, note, and transaction. Export JSON from **Settings & Backup** for a complete, restorable copy.
 
 ## Install and build on your macOS Sequoia MacBook
 
 **Required:** A compatible Xcode install. Apple lists **Xcode 26.3** as supporting macOS Sequoia **15.6 or later** and iOS 26.2 device support. Your iPhone's installed iOS release must be compatible with the available Xcode; confirm `xcodebuild -version` and your iPhone version. No Xcode tools are available in the Linux build environment used to generate this project.
 
-1. Download and unzip `SplitHours-Native-v0.2.zip` locally on the Mac (not inside the ZIP preview).
-2. Open `SplitHours-Native-v0.2/SplitHours.xcodeproj` in Xcode.
+1. Check out the Phase 1 candidate locally on the Mac.
+2. Open `SplitHours.xcodeproj` in Xcode.
 3. Select the blue **SplitHours project** → **SplitHours target** → **Signing & Capabilities**. Choose your Apple Account's development team. Change the sample bundle identifier `org.example.SplitHoursNative` to a unique identifier you control.
 4. Plug your iPhone into the Mac and **Trust** it when asked. If prompted, enable **Developer Mode** in iOS Settings → Privacy & Security, then reboot and confirm.
 5. Select your physical iPhone (not a simulator) as the run destination.
@@ -68,9 +44,9 @@ With Swift 5.9+ installed on macOS or Debian:
 swift test
 ```
 
-The 48 Foundation tests pass under Swift 6.2.1 on Linux, covering arithmetic, overnight/DST, legacy JSON import, overlap, atomic persistence, recovery, and record totals beyond 1,000, report ranges, anchored two-week cycles, cross-period weekly overtime, and CSV escaping/reconciliation. This does **not** prove the SwiftUI target compiles or runs on Apple devices.
+The portable suite covers calculations, migration, CSV and JSON, and disk recovery. [Physical iPhone acceptance tests](TEST_PLAN.md) cover the Apple-specific workflows.
 
-## Where the hours are stored
+## Where records are stored
 
 The authoritative working file is automatically saved under the **app's local Documents directory** as `timesheet.json`. The file stays on the iPhone without requiring iCloud. A `previous-timesheet.json` snapshot is written before successful changes, as a limited recovery option. Both files are unencrypted, human-readable JSON.
 
@@ -82,18 +58,24 @@ Use **Settings & Backup → Export JSON backup** to save a separate copy to File
 
 ## Calculation rules
 
-- A shift's elapsed time is the absolute difference between start and end (supports overnight and DST). Unpaid minutes are deducted.
-- Each session must last 1 minute through 24 hours, have an unpaid break shorter than the elapsed session, and must not overlap any other session (adjacent sessions are allowed).
-- Weekly, daily, two-week, and monthly totals attribute a shift **entirely to its starting local date**. Employers may split overnight/week-boundary hours differently. Calendar grouping follows the device calendar/time zone; changing zones can move a shift to another local date. Changing job settings recalculates historical estimates; per-shift rate/rule snapshots are not implemented.
-- Money is stored as integer cents. Each report calculates pay from total regular/overtime **minutes**, rounding once to the nearest cent. In CSV, per-shift cent allocations reconcile with the report total; the final totals row is not an additional shift. Separate reports can differ by a cent if independently rounded.
-- When overtime is enabled, 1.5× applies only after 40 hours per selected workweek. Holidays, taxes, double time, variable rates, paid breaks, and employer-specific rules are not modeled.
-- Received amounts are tracked separately and do not reduce worked hours or earned pay.
-- Invalid or unreadable backups are rejected. A damaged working file blocks editing instead of silently resetting to zero.
+- Shifts must generally be 1 minute through 24 hours, measured to the nearest minute. Adjacent shifts are allowed. Unpaid breaks must fall within the shift and cannot overlap.
+- Calendar reports split elapsed work and timed breaks at local midnight. One Friday 10 PM–Saturday 2 AM shift contributes two hours to each day. The same allocation carries through workweek, month, and year boundaries and uses actual elapsed time on daylight-saving days.
+- Reports use the device's time zone with Gregorian calendar boundaries. Shift allocations can change with the time zone. Daily notes and financial transactions keep their recorded civil dates.
+- Wages use the current rate and optional weekly overtime settings. Each report rounds the wage estimate once to the nearest cent. CSV wage rows reconcile to their report's total. Independently rounded reports can differ by a cent.
+- Outstanding balance is wages plus additional compensation and reimbursable expenses, minus received payments. Non-reimbursable expenses are shown separately. A negative balance records an overpayment.
+
+## Upgrading from Native v0.2
+
+Version 1 backups remain readable. Shift notes are preserved as shift annotations. Each positive shift advance becomes one independent payment, dated to the shift's start day in the import time zone because the original file did not store a payment date. Review those dates in the financial ledger.
+
+Legacy breaks retain their recorded duration. When a break's placement between days is unknown, a partial report shows worked time as an upper bound. A report containing the complete shift deducts the full break. Edit the shift and enter timed breaks to resolve daily allocation and any pending overtime.
+
+The first successful save writes schema version 2 and retains the prior working file as the local recovery snapshot. Export a separate JSON backup before upgrading or downgrading. [Schema, migration, and export details](docs/ARCHITECTURE.md)
 
 ## Project layout
 
-- `Sources/Core` — pure Foundation models, validation, week calculations, legacy importer, and disk persistence.
-- `Sources/App` — SwiftUI home dashboard, session editor, settings, backup file document, and app startup.
+- `Sources/Core` — Foundation models, calendar and financial calculations, CSV export, migrations, and disk persistence.
+- `Sources/App` — SwiftUI tabs, record editors, settings, backup documents, and app startup.
 - `SplitHours/Assets.xcassets` — local app icon, no network assets.
 - `SplitHours.xcodeproj` — Xcode iPhone app project.
 - `Package.swift` and `Tests` — portable Swift tests runnable without Xcode.

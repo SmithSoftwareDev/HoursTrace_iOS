@@ -5,6 +5,7 @@ struct SettingsView: View {
     @ObservedObject var store: TimesheetStore
     @Environment(\.dismiss) private var dismiss
 
+    @State private var loadedSettings: JobSettings
     @State private var jobName: String
     @State private var hourlyRate: String
     @State private var weekStartsMonday: Bool
@@ -21,11 +22,12 @@ struct SettingsView: View {
 
     init(store: TimesheetStore) {
         self.store = store
+        _loadedSettings = State(initialValue: store.document.settings)
         _jobName = State(initialValue: store.document.settings.jobName)
         _hourlyRate = State(initialValue: ViewFormat.rateText(store.document.settings.hourlyRateCents))
         _weekStartsMonday = State(initialValue: store.document.settings.weekStartsMonday)
         _overtimeAfter40Hours = State(initialValue: store.document.settings.overtimeAfter40Hours)
-        _payPeriodAnchor = State(initialValue: store.document.settings.payPeriodAnchor ?? Calendar.current.date(from: DateComponents(year: 2026, month: 1, day: 4)) ?? Date())
+        _payPeriodAnchor = State(initialValue: store.document.settings.payPeriodAnchor ?? Calendar.current.ledgerCalendar.date(from: DateComponents(year: 2026, month: 1, day: 4)) ?? Date())
     }
 
     var body: some View {
@@ -119,7 +121,7 @@ struct SettingsView: View {
             .fileImporter(isPresented: $isImporting, allowedContentTypes: [.json]) { result in
                 receiveImport(result)
             }
-            .confirmationDialog("Replace all current shifts and settings?", isPresented: $confirmRestore,
+            .confirmationDialog("Replace all current records and settings?", isPresented: $confirmRestore,
                                 titleVisibility: .visible) {
                 Button("Replace with backup", role: .destructive) {
                     guard let pendingRestore else { return }
@@ -144,6 +146,7 @@ struct SettingsView: View {
                 }
             }
         }
+        .environment(\.calendar, Calendar.current.ledgerCalendar)
         .tint(Theme.accent)
         .preferredColorScheme(.dark)
     }
@@ -157,11 +160,12 @@ struct SettingsView: View {
 
     private func reloadFormSettings() {
         let settings = store.document.settings
+        loadedSettings = settings
         jobName = settings.jobName
         hourlyRate = ViewFormat.rateText(settings.hourlyRateCents)
         weekStartsMonday = settings.weekStartsMonday
         overtimeAfter40Hours = settings.overtimeAfter40Hours
-        payPeriodAnchor = settings.payPeriodAnchor ?? Calendar.current.date(from: DateComponents(year: 2026, month: 1, day: 4)) ?? Date()
+        payPeriodAnchor = settings.payPeriodAnchor ?? Calendar.current.ledgerCalendar.date(from: DateComponents(year: 2026, month: 1, day: 4)) ?? Date()
     }
 
     private func saveSettings() {
@@ -170,11 +174,13 @@ struct SettingsView: View {
             return
         }
         do {
-            try store.saveSettings(JobSettings(jobName: jobName.trimmingCharacters(in: .whitespacesAndNewlines),
-                                                hourlyRateCents: cents,
-                                                weekStartsMonday: weekStartsMonday,
-                                                overtimeAfter40Hours: overtimeAfter40Hours,
-                                                payPeriodAnchor: Calendar.current.startOfDay(for: payPeriodAnchor)))
+            let settings = JobSettings(jobName: jobName.trimmingCharacters(in: .whitespacesAndNewlines),
+                                       hourlyRateCents: cents,
+                                       weekStartsMonday: weekStartsMonday,
+                                       overtimeAfter40Hours: overtimeAfter40Hours,
+                                       payPeriodAnchor: Calendar.current.ledgerCalendar.startOfDay(for: payPeriodAnchor))
+            try store.saveSettings(settings, replacing: loadedSettings)
+            loadedSettings = settings
             inlineMessage = "Job settings saved locally."
         } catch { inlineMessage = error.localizedDescription }
     }

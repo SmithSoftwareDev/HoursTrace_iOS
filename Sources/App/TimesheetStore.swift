@@ -61,27 +61,66 @@ final class TimesheetStore: ObservableObject {
         }
     }
 
-    func upsert(_ shift: Shift) throws {
+    func upsert(_ shift: Shift, replacing original: Shift?) throws {
         var next = document
-        if let index = next.shifts.firstIndex(where: { $0.id == shift.id }) {
+        let index = next.shifts.firstIndex { $0.id == shift.id }
+        try verify(index.map { next.shifts[$0] }, matches: original, record: "shift")
+        if let index {
             next.shifts[index] = shift
-        } else { next.shifts.append(shift) }
-        try commit(next)
-    }
-
-    func delete(id: UUID) throws {
-        var next = document
-        guard next.shifts.contains(where: { $0.id == id }) else {
-            throw TimesheetError.invalid("Session no longer exists.")
+        } else {
+            next.shifts.append(shift)
         }
-        next.shifts.removeAll { $0.id == id }
         try commit(next)
     }
 
-    func saveSettings(_ settings: JobSettings) throws {
+    func delete(_ shift: Shift) throws {
         var next = document
+        let index = next.shifts.firstIndex { $0.id == shift.id }
+        try verify(index.map { next.shifts[$0] }, matches: shift, record: "shift")
+        guard let index else { throw TimesheetError.invalid("This shift no longer exists.") }
+        next.shifts.remove(at: index)
+        try commit(next)
+    }
+
+    func upsert(_ note: DailyNote, replacing original: DailyNote?) throws {
+        var next = document
+        try verify(next.dailyNote(for: note.day), matches: original, record: "daily note")
+        next.upsert(note)
+        try commit(next)
+    }
+
+    func delete(_ note: DailyNote) throws {
+        var next = document
+        try verify(next.dailyNote(for: note.day), matches: note, record: "daily note")
+        try next.deleteDailyNote(for: note.day)
+        try commit(next)
+    }
+
+    func upsert(_ transaction: FinancialTransaction, replacing original: FinancialTransaction?) throws {
+        var next = document
+        try verify(next.transactions.first { $0.id == transaction.id }, matches: original, record: "transaction")
+        next.upsert(transaction)
+        try commit(next)
+    }
+
+    func delete(_ transaction: FinancialTransaction) throws {
+        var next = document
+        try verify(next.transactions.first { $0.id == transaction.id }, matches: transaction, record: "transaction")
+        try next.deleteTransaction(id: transaction.id)
+        try commit(next)
+    }
+
+    func saveSettings(_ settings: JobSettings, replacing original: JobSettings) throws {
+        var next = document
+        try verify(next.settings, matches: original, record: "settings record")
         next.settings = settings
         try commit(next)
+    }
+
+    private func verify<Record: Equatable>(_ current: Record?, matches original: Record?, record: String) throws {
+        guard current == original else {
+            throw TimesheetError.invalid("This \(record) changed while it was open. Reopen it to see the saved version.")
+        }
     }
 
     func backupData() throws -> Data {
