@@ -1,3 +1,5 @@
+import Foundation
+#if os(iOS)
 import SwiftUI
 
 // Original, muted dark palette; no external fonts or image assets.
@@ -6,6 +8,8 @@ enum Theme {
     static let accent = Color(red: 0.51, green: 0.79, blue: 0.71)
     static let secondary = Color(red: 0.64, green: 0.71, blue: 0.77)
 }
+
+#endif
 
 enum ViewFormat {
     static func duration(_ minutes: Int) -> String {
@@ -29,7 +33,9 @@ enum ViewFormat {
     static func interval(_ start: Date, _ end: Date, calendar: Calendar) -> String {
         let clock = Date.FormatStyle.dateTime.hour().minute()
         let zone = calendar.timeZone
-        let showOffsets = zone.secondsFromGMT(for: start) != zone.secondsFromGMT(for: end)
+        let showOffsets = zone.secondsFromGMT(for: start) != zone.secondsFromGMT(for: end) ||
+            TimeMath.alternateOccurrence(of: start, calendar: calendar) != nil ||
+            TimeMath.alternateOccurrence(of: end, calendar: calendar) != nil
         let format = showOffsets ? clock.timeZone(.iso8601(.short)) : clock
         return "\(date(start, format, calendar: calendar)) – \(date(end, format, calendar: calendar))"
     }
@@ -39,7 +45,7 @@ enum ViewFormat {
         let formatter = NumberFormatter()
         formatter.numberStyle = .currency
         formatter.currencyCode = "USD"
-        return formatter.string(from: value as NSDecimalNumber) ?? "$0.00"
+        return formatter.string(from: value as NSDecimalNumber) ?? (cents < 0 ? "−" : "") + "USD " + rateText(abs(cents))
     }
     static func rateText(_ cents: Int) -> String {
         "\(cents / 100).\(String(format: "%02d", cents % 100))"
@@ -59,6 +65,7 @@ enum ViewFormat {
     }
 }
 
+#if os(iOS)
 extension View {
     func ledgerList() -> some View {
         self
@@ -67,3 +74,4 @@ extension View {
             .background(Theme.background)
     }
 }
+#endif

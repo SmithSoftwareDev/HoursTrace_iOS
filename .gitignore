@@ -12,6 +12,10 @@ xcuserdata/
 
 # Local private data and signing material
 timesheet.json
+previous-timesheet.json
+.pending-previous-timesheet.json
+SplitHours-backup-*.json
+SplitHours-all-records-*.csv
 *.xcarchive/
 *.p8
 *.key

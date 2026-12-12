@@ -1,12 +1,26 @@
 import Foundation
+#if canImport(Combine)
 import Combine
+extension TimesheetStore: ObservableObject {}
+#endif
 
 @MainActor
-final class TimesheetStore: ObservableObject {
-    @Published private(set) var document = TimesheetDocument()
-    @Published private(set) var isReady = false
-    @Published var errorMessage: String?
+final class TimesheetStore {
+    #if canImport(Combine)
+    @Published
+    #endif
+    private(set) var document = TimesheetDocument()
+    #if canImport(Combine)
+    @Published
+    #endif
+    private(set) var isReady = false
+    #if canImport(Combine)
+    @Published
+    #endif
+    var errorMessage: String?
 
+    // Each editor must still refer to the exact ledger it opened.
+    private(set) var revision = UUID()
     private let directory: URL
     private var lastLoadedData: Data?
 
@@ -18,25 +32,34 @@ final class TimesheetStore: ObservableObject {
 
     var previousSnapshotAvailable: Bool { DiskStore.previousExists(in: directory) }
 
+    private func accept(_ document: TimesheetDocument, bytes: Data) {
+        revision = UUID()
+        lastLoadedData = bytes
+        self.document = document
+        isReady = true
+        errorMessage = nil
+    }
+
     private func load() {
         do {
             let state = try DiskStore.bootstrap(in: directory)
-            document = state.document
-            lastLoadedData = state.bytes
-            isReady = true
+            accept(state.document, bytes: state.bytes)
         } catch {
             isReady = false
-            errorMessage = "Saved records could not be loaded: \(error.localizedDescription). No new records will be written until you restore or recover the file."
+            errorMessage = "Saved records could not be loaded: \(error.localizedDescription). Unlock your iPhone and retry before considering recovery."
         }
     }
 
     func refreshFromDisk() {
-        guard isReady else { return }
         do {
+            if isReady, try JSONCodec.readFile(DiskStore.workingFile(in: directory)) == lastLoadedData { return }
             let state = try DiskStore.load(in: directory)
-            if state.bytes != lastLoadedData {
-                document = state.document
-                lastLoadedData = state.bytes
+            if state.bytes == lastLoadedData {
+                // A temporary read failure should not invalidate a still-current draft.
+                isReady = true
+                errorMessage = nil
+            } else {
+                accept(state.document, bytes: state.bytes)
             }
         } catch {
             isReady = false
@@ -44,72 +67,68 @@ final class TimesheetStore: ObservableObject {
         }
     }
 
-    private func commit(_ candidate: TimesheetDocument, allowReplacement: Bool = false) throws {
-        if !allowReplacement {
-            guard isReady else { throw TimesheetError.invalid("Local storage is not ready. Restore your backup first.") }
+    private func commit(_ candidate: TimesheetDocument, revision: UUID) throws {
+        guard isReady, revision == self.revision else {
+            throw TimesheetError.invalid("The ledger changed or is unavailable. Reopen the editor before saving.")
         }
         do {
-            let bytes = try DiskStore.save(candidate, in: directory,
-                                           expectedBytes: lastLoadedData,
-                                           allowReplacement: allowReplacement)
-            document = candidate
-            lastLoadedData = bytes
-            isReady = true
+            let bytes = try DiskStore.save(candidate, in: directory, expectedBytes: lastLoadedData)
+            accept(candidate, bytes: bytes)
         } catch {
-            if !allowReplacement { refreshFromDisk() }
+            refreshFromDisk()
             throw error
         }
     }
 
-    func upsert(_ shift: Shift, replacing original: Shift?) throws {
+    func upsert(_ shift: Shift, replacing original: Shift?, revision: UUID) throws {
         var next = document
         let index = next.shifts.firstIndex { $0.id == shift.id }
         try verify(index.map { next.shifts[$0] }, matches: original, record: "shift")
         next.upsert(shift)
-        try commit(next)
+        try commit(next, revision: revision)
     }
 
-    func delete(_ shift: Shift) throws {
+    func delete(_ shift: Shift, revision: UUID) throws {
         var next = document
         let index = next.shifts.firstIndex { $0.id == shift.id }
         try verify(index.map { next.shifts[$0] }, matches: shift, record: "shift")
         try next.deleteShift(id: shift.id)
-        try commit(next)
+        try commit(next, revision: revision)
     }
 
-    func upsert(_ note: DailyNote, replacing original: DailyNote?) throws {
+    func upsert(_ note: DailyNote, replacing original: DailyNote?, revision: UUID) throws {
         var next = document
         try verify(next.dailyNote(for: note.day), matches: original, record: "daily note")
         next.upsert(note)
-        try commit(next)
+        try commit(next, revision: revision)
     }
 
-    func delete(_ note: DailyNote) throws {
+    func delete(_ note: DailyNote, revision: UUID) throws {
         var next = document
         try verify(next.dailyNote(for: note.day), matches: note, record: "daily note")
         try next.deleteDailyNote(for: note.day)
-        try commit(next)
+        try commit(next, revision: revision)
     }
 
-    func upsert(_ transaction: FinancialTransaction, replacing original: FinancialTransaction?) throws {
+    func upsert(_ transaction: FinancialTransaction, replacing original: FinancialTransaction?, revision: UUID) throws {
         var next = document
         try verify(next.transactions.first { $0.id == transaction.id }, matches: original, record: "transaction")
         next.upsert(transaction)
-        try commit(next)
+        try commit(next, revision: revision)
     }
 
-    func delete(_ transaction: FinancialTransaction) throws {
+    func delete(_ transaction: FinancialTransaction, revision: UUID) throws {
         var next = document
         try verify(next.transactions.first { $0.id == transaction.id }, matches: transaction, record: "transaction")
         try next.deleteTransaction(id: transaction.id)
-        try commit(next)
+        try commit(next, revision: revision)
     }
 
-    func saveSettings(_ settings: JobSettings, replacing original: JobSettings) throws {
+    func saveSettings(_ settings: JobSettings, replacing original: JobSettings, revision: UUID) throws {
         var next = document
         try verify(next.settings, matches: original, record: "settings record")
         next.settings = settings
-        try commit(next)
+        try commit(next, revision: revision)
     }
 
     private func verify<Record: Equatable>(_ current: Record?, matches original: Record?, record: String) throws {
@@ -118,14 +137,17 @@ final class TimesheetStore: ObservableObject {
         }
     }
 
-    func backupData() throws -> Data {
-        try JSONCodec.encode(documentForExport())
+    func backupData() async throws -> Data {
+        let snapshot = try documentForExport()
+        return try await Task.detached { try JSONCodec.encode(snapshot) }.value
     }
 
-    func allRecordsCSV() throws -> Data {
-        let document = try documentForExport()
-        let report = TimeMath.report(document, period: .all, containing: Date())
-        return TimeMath.csvReport(document, report: report)
+    func allRecordsCSV() async throws -> Data {
+        let snapshot = try documentForExport()
+        return await Task.detached {
+            let report = TimeMath.report(snapshot, period: .all, containing: Date())
+            return TimeMath.csvReport(snapshot, report: report)
+        }.value
     }
 
     private func documentForExport() throws -> TimesheetDocument {
@@ -135,17 +157,35 @@ final class TimesheetStore: ObservableObject {
         return document
     }
 
-    func restore(_ incoming: TimesheetDocument) throws {
-        try commit(incoming, allowReplacement: true)
-    }
-
-    func recoverPrevious() throws {
+    func previewReplacement(backup: TimesheetDocument?) throws -> DiskStore.Replacement {
         let calendar = lastLoadedData == nil ? Calendar.current : document.calendar
-        let incoming = try DiskStore.previousVersion(in: directory, calendar: calendar)
-        try commit(incoming, allowReplacement: true)
+        let review = try DiskStore.preview(in: directory, backup: backup, calendar: calendar)
+        if isReady && review.working != lastLoadedData {
+            refreshFromDisk()
+            throw TimesheetError.invalid("The ledger changed. Review the latest records before replacing them.")
+        }
+        return review
     }
 
-    func showError(_ error: Error) {
-        errorMessage = error.localizedDescription
+    func restore(_ preview: DiskStore.Replacement) throws {
+        do {
+            let written = try DiskStore.replace(preview, in: directory)
+            let state = try DiskStore.load(in: directory)
+            guard state.bytes == written, state.document == preview.document else {
+                throw TimesheetError.invalid("Could not verify the replacement. Check the saved ledger.")
+            }
+            accept(state.document, bytes: state.bytes)
+        } catch {
+            refreshFromDisk()
+            throw error
+        }
+    }
+
+    static func nextShift(after shift: Shift, calendar: Calendar) -> Shift {
+        let sameDay = calendar.startOfDay(for: shift.start) == calendar.startOfDay(for: shift.end)
+        let morning = calendar.date(bySettingHour: 9, minute: 0, second: 0, of: shift.start)
+        let start = sameDay ? shift.end : (morning ?? shift.start)
+        // A second tap cannot accept an invented three hours.
+        return Shift(start: start, end: start)
     }
 }

@@ -1,7 +1,9 @@
 import SwiftUI
 
+@MainActor
 struct DailyNoteEditor: View {
     @ObservedObject var store: TimesheetStore
+    @State private var revision: UUID
     let day: LedgerDay
     @Environment(\.dismiss) private var dismiss
     @State private var original: DailyNote?
@@ -11,11 +13,14 @@ struct DailyNoteEditor: View {
 
     init(store: TimesheetStore, day: LedgerDay) {
         self.store = store
+        _revision = State(initialValue: store.revision)
         self.day = day
         let note = store.document.dailyNote(for: day)
         _original = State(initialValue: note)
         _text = State(initialValue: note?.text ?? "")
     }
+
+    private var hasChanges: Bool { text != (original?.text ?? "") }
 
     var body: some View {
         NavigationStack {
@@ -23,7 +28,6 @@ struct DailyNoteEditor: View {
                 Section(day.isoDate) {
                     TextField("Workday notes", text: $text, axis: .vertical).lineLimit(4...10)
                 }
-                if let error { Text(error).foregroundStyle(.red) }
                 if original != nil {
                     Button("Delete note", role: .destructive) { confirmDeletion = true }
                 }
@@ -32,21 +36,23 @@ struct DailyNoteEditor: View {
             .navigationTitle("Daily note")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { CloseEditorButton(hasChanges: hasChanges) }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { save() }.disabled(!store.isReady)
                 }
             }
-            .confirmationDialog("Delete this daily note?", isPresented: $confirmDeletion) {
+            .confirmationDialog("Delete this daily note?", isPresented: $confirmDeletion, titleVisibility: .visible) {
                 Button("Delete note", role: .destructive) { delete() }
             }
         }
+        .interactiveDismissDisabled(hasChanges)
+        .editorError($error)
         .tint(Theme.accent)
     }
 
     private func save() {
         do {
-            try store.upsert(DailyNote(day: day, text: text), replacing: original)
+            try store.upsert(DailyNote(day: day, text: text), replacing: original, revision: revision)
             dismiss()
         } catch { self.error = error.localizedDescription }
     }
@@ -54,7 +60,7 @@ struct DailyNoteEditor: View {
     private func delete() {
         guard let original else { return }
         do {
-            try store.delete(original)
+            try store.delete(original, revision: revision)
             dismiss()
         } catch { self.error = error.localizedDescription }
     }
@@ -98,10 +104,14 @@ struct FinancialLedgerView: View {
     }
 }
 
+@MainActor
 struct TransactionEditor: View {
     @ObservedObject var store: TimesheetStore
+    @State private var revision: UUID
     let transaction: FinancialTransaction?
     @Environment(\.dismiss) private var dismiss
+    @State private var entryID: UUID
+    @State private var initialDay: LedgerDay
     @State private var date: Date
     @State private var category: TransactionCategory
     @State private var description: String
@@ -118,7 +128,10 @@ struct TransactionEditor: View {
 
     init(store: TimesheetStore, transaction: FinancialTransaction?, defaultDay: LedgerDay) {
         self.store = store
+        _revision = State(initialValue: store.revision)
         self.transaction = transaction
+        _entryID = State(initialValue: transaction?.id ?? UUID())
+        _initialDay = State(initialValue: transaction?.day ?? defaultDay)
         _date = State(initialValue: (transaction?.day ?? defaultDay).start(in: Self.civilCalendar) ?? Date())
         _category = State(initialValue: transaction?.category ?? .paymentReceived)
         _description = State(initialValue: transaction?.description ?? "")
@@ -143,7 +156,6 @@ struct TransactionEditor: View {
                     Text("Imported shift advance. The original payment date was unrecorded. Review the date.")
                         .font(.footnote).foregroundStyle(Theme.secondary)
                 }
-                if let error { Text(error).foregroundStyle(.red) }
                 if transaction != nil {
                     Button("Delete transaction", role: .destructive) { confirmDeletion = true }
                 }
@@ -152,16 +164,26 @@ struct TransactionEditor: View {
             .navigationTitle(transaction == nil ? "Add transaction" : "Edit transaction")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { CloseEditorButton(hasChanges: hasChanges) }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { save() }.disabled(!store.isReady)
                 }
             }
-            .confirmationDialog("Delete this transaction?", isPresented: $confirmDeletion) {
+            .confirmationDialog("Delete this transaction?", isPresented: $confirmDeletion, titleVisibility: .visible) {
                 Button("Delete transaction", role: .destructive) { delete() }
             }
         }
+        .interactiveDismissDisabled(hasChanges)
+        .editorError($error)
         .tint(Theme.accent)
+    }
+
+    private var hasChanges: Bool {
+        LedgerDay(containing: date, calendar: Self.civilCalendar) != initialDay ||
+            category != (transaction?.category ?? .paymentReceived) ||
+            description != (transaction?.description ?? "") ||
+            amount != (transaction.map { ViewFormat.rateText($0.amountCents) } ?? "") ||
+            notes != (transaction?.notes ?? "")
     }
 
     private var balanceEffect: String {
@@ -179,11 +201,11 @@ struct TransactionEditor: View {
         }
         do {
             let entry = FinancialTransaction(
-                id: transaction?.id ?? UUID(), day: LedgerDay(containing: date, calendar: Self.civilCalendar),
+                id: entryID, day: LedgerDay(containing: date, calendar: Self.civilCalendar),
                 category: category, description: description, amountCents: cents,
                 notes: notes.isEmpty ? nil : notes, legacyShiftID: transaction?.legacyShiftID
             )
-            try store.upsert(entry, replacing: transaction)
+            try store.upsert(entry, replacing: transaction, revision: revision)
             dismiss()
         } catch { self.error = error.localizedDescription }
     }
@@ -191,7 +213,7 @@ struct TransactionEditor: View {
     private func delete() {
         guard let transaction else { return }
         do {
-            try store.delete(transaction)
+            try store.delete(transaction, revision: revision)
             dismiss()
         } catch { self.error = error.localizedDescription }
     }

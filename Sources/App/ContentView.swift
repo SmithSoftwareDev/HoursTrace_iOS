@@ -16,6 +16,7 @@ private struct SheetPresentation: Identifiable {
     let content: LedgerSheet
 }
 
+@MainActor
 struct ContentView: View {
     @ObservedObject var store: TimesheetStore
     @State private var tab = LedgerTab.overview
@@ -65,8 +66,9 @@ struct ContentView: View {
                     ContentUnavailableView {
                         Label("Ledger unavailable", systemImage: "externaldrive.badge.exclamationmark")
                     } description: {
-                        Text("Open Settings to restore a JSON backup or recover a previous local version.")
+                        Text("Unlock your iPhone and retry. If needed, open Settings to restore a backup or previous local version.")
                     } actions: {
+                        Button("Retry") { store.refreshFromDisk() }
                         Button("Open Settings") { present(.settings) }.buttonStyle(.borderedProminent)
                     }
                     .navigationTitle("SplitHours")
@@ -213,6 +215,7 @@ private struct OverviewView: View {
     }
 }
 
+@MainActor
 private struct HoursHistoryView: View {
     @ObservedObject var store: TimesheetStore
     @Binding var path: [LedgerDay]
@@ -237,7 +240,7 @@ private struct HoursHistoryView: View {
                         Text(ViewFormat.day(entry.day, calendar: calendar)).font(.headline)
                         Text(ViewFormat.worked(entry.workedMinutes, pendingBreakMinutes: entry.pendingBreakMinutes))
                             .foregroundStyle(Theme.accent)
-                        ForEach(entry.slices) { slice in
+                        ForEach(entry.slices, id: \.start) { slice in
                             WorkIntervalRow(slice: slice, calendar: calendar)
                         }
                         if let note = entry.note {
@@ -311,6 +314,7 @@ private struct HoursHistoryView: View {
     }
 }
 
+@MainActor
 private struct HoursDayView: View {
     @ObservedObject var store: TimesheetStore
     let day: LedgerDay
@@ -337,7 +341,7 @@ private struct HoursDayView: View {
             }
             if let date, let report {
                 Section("Work intervals") {
-                    ForEach(report.slices) { slice in
+                    ForEach(report.slices, id: \.start) { slice in
                         Button { onEditShift(slice.shift) } label: {
                             HStack {
                                 WorkIntervalRow(slice: slice, calendar: calendar)
@@ -378,10 +382,14 @@ private struct WorkIntervalRow: View {
             Text(ViewFormat.worked(slice.workedMinutes, pendingBreakMinutes: slice.pendingBreakMinutes))
                 .foregroundStyle(.secondary)
             if slice.shift.start < slice.start {
-                Text("Continued from previous day").foregroundStyle(.secondary)
+                let prior = calendar.startOfDay(for: slice.start - 1)
+                Text(prior < slice.day ? "Continued from previous day" : "Continued across a clock change")
+                    .foregroundStyle(.secondary)
             }
             if slice.shift.end > slice.end {
-                Text("Continues on next day").foregroundStyle(.secondary)
+                let next = calendar.startOfDay(for: slice.end)
+                Text(next > slice.day ? "Continues on next day" : "Continues across a clock change")
+                    .foregroundStyle(.secondary)
             }
         }
         .font(.subheadline)
@@ -405,6 +413,37 @@ private struct EstimateNotes: View {
                     Text("Some overtime awaits imported break times.")
                 }
             }
+        }
+    }
+}
+
+struct CloseEditorButton: View {
+    var title = "Cancel"
+    let hasChanges: Bool
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmDiscard = false
+
+    var body: some View {
+        Button(title) {
+            if hasChanges { confirmDiscard = true } else { dismiss() }
+        }
+        .confirmationDialog("Discard unsaved changes?", isPresented: $confirmDiscard,
+                            titleVisibility: .visible) {
+            Button("Discard changes", role: .destructive) { dismiss() }
+            Button("Keep editing", role: .cancel) {}
+        }
+    }
+}
+
+extension View {
+    func editorError(_ message: Binding<String?>) -> some View {
+        alert("Check the ledger", isPresented: Binding(
+            get: { message.wrappedValue != nil },
+            set: { if !$0 { message.wrappedValue = nil } }
+        )) {
+            Button("OK", role: .cancel) { message.wrappedValue = nil }
+        } message: {
+            Text(message.wrappedValue ?? "")
         }
     }
 }

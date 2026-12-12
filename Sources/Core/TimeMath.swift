@@ -1,7 +1,7 @@
 import Foundation
 
 public struct ShiftSlice: Equatable, Identifiable {
-    public var id: UUID { shift.id } // Unique within a calendar day.
+    public var id: UUID { shift.id } // Source identity. Use start for individual segments.
     public let shift: Shift
     public let day: Date
     public let start: Date
@@ -203,7 +203,11 @@ public enum TimeMath {
               let nextEnd = calendar.date(bySettingHour: hour, minute: minute, second: second, of: nextDay,
                                           matchingPolicy: .strict, repeatedTimePolicy: .first),
               calendar.isDate(nextEnd, inSameDayAs: nextDay) else { return nil }
-        return nextEnd.addingTimeInterval(Double(clock.nanosecond ?? 0) / 1_000_000_000)
+        let candidate = nextEnd.addingTimeInterval(Double(clock.nanosecond ?? 0) / 1_000_000_000)
+        if candidate > start { return candidate }
+        // The first midnight may have passed before the clock returned to yesterday.
+        guard let second = alternateOccurrence(of: candidate, calendar: calendar), second > start else { return nil }
+        return second
     }
 
     // Move by nominal Gregorian dates, including dates skipped by a time-zone change.
@@ -256,16 +260,37 @@ public enum TimeMath {
         return days.map { HoursDay(day: $0, slices: byDay[$0] ?? [], note: notes[$0]) }
     }
 
+    // A rollback just after midnight can return to yesterday. Foundation's
+    // interval for that date can end *before* the instant being allocated.
+    private static func sliceEnd(from start: Date, through limit: Date, calendar: Calendar) -> Date {
+        let zone = calendar.timeZone
+        let offset = zone.secondsFromGMT(for: start)
+        let midnight = calendar.dateInterval(of: .day, for: start)!.end
+        if midnight <= start {
+            // In the repeated tail of yesterday, advance to the second midnight.
+            let local = start.timeIntervalSinceReferenceDate + Double(offset)
+            let next = ((local / 86400).rounded(.down) + 1) * 86400 - Double(offset)
+            return min(limit, Date(timeIntervalSinceReferenceDate: next))
+        }
+        let end = min(limit, midnight)
+        if zone.secondsFromGMT(for: end) < offset,
+           let change = zone.nextDaylightSavingTimeTransition(after: start),
+           change > start, change < end, calendar.startOfDay(for: start) != calendar.startOfDay(for: change) {
+            return change
+        }
+        return end
+    }
+
     private static func slices(for shift: Shift, calendar: Calendar) -> [ShiftSlice] {
-        let firstDay = calendar.dateInterval(of: .day, for: shift.start)!
-        let pendingBreak = shift.end > firstDay.end ? shift.legacyBreakMinutes : 0
+        var pendingBreak = 0
         var result: [ShiftSlice] = []
         var start = shift.start
         var workedSeconds: TimeInterval = 0
         var breakSeconds: TimeInterval = 0
         while start < shift.end {
-            let day = calendar.dateInterval(of: .day, for: start)!
-            let end = min(shift.end, day.end)
+            let day = calendar.startOfDay(for: start)
+            let end = sliceEnd(from: start, through: shift.end, calendar: calendar)
+            if end < shift.end { pendingBreak = shift.legacyBreakMinutes }
             let elapsed = end.timeIntervalSince(start)
             let unpaid = shift.unpaidBreaks.reduce(TimeInterval(0)) { seconds, item in
                 seconds + max(0, min(end, item.end).timeIntervalSince(max(start, item.start)))
@@ -276,7 +301,7 @@ public enum TimeMath {
             let legacyDeduction = pendingBreak == 0 ? shift.legacyBreakMinutes : 0
             let worked = roundedMinutes(newWorkedSeconds) - roundedMinutes(workedSeconds) - legacyDeduction
             let breakMinutes = roundedMinutes(newBreakSeconds) - roundedMinutes(breakSeconds) + legacyDeduction
-            result.append(ShiftSlice(shift: shift, day: day.start, start: start, end: end, workedMinutes: worked,
+            result.append(ShiftSlice(shift: shift, day: day, start: start, end: end, workedMinutes: worked,
                                     unpaidBreakMinutes: breakMinutes, pendingBreakMinutes: min(pendingBreak, worked)))
             workedSeconds = newWorkedSeconds
             breakSeconds = newBreakSeconds
@@ -400,7 +425,9 @@ extension TimeMath {
             weekStart(containing: date, monday: settings.weekStartsMonday, calendar: calendar)
         }
         let contextStart = settings.overtimeAfter40Hours ? week(for: range.start) : range.start
-        let shifts = document.shifts.filter { $0.end > contextStart && $0.start < range.end }
+        // A repeated midnight can put part of the final date beyond range.end.
+        let scanEnd = max(range.end, alternateOccurrence(of: range.end, calendar: calendar) ?? range.end)
+        let shifts = document.shifts.filter { $0.end > contextStart && $0.start < scanEnd }
             .sorted { $0.start < $1.start }
         // A legacy break spanning weeks gives each week a range of possible
         // prior minutes. Once even the lower bound reaches 40h, later overtime
@@ -418,7 +445,7 @@ extension TimeMath {
             return (confirmed, confirmed != possible)
         }
         func includes(_ slice: ShiftSlice) -> Bool {
-            slice.start >= range.start && slice.start < range.end
+            slice.day >= range.start && slice.day < range.end
         }
 
         var rows: [ReportShift] = []
@@ -442,10 +469,9 @@ extension TimeMath {
             let selected = slices.filter(includes)
             let includesWholeShift = selected.count == slices.count
             let firstWeek = week(for: slices[0].day)
-            let lastWeek = week(for: slices.last!.day)
             var overtime = 0
             var unresolved = false
-            if firstWeek == lastWeek {
+            if slices.allSatisfy({ week(for: $0.day) == firstWeek }) {
                 let gross = slices.reduce(0) { $0 + $1.workedMinutes }
                 let couldReachOvertime = (weekMinutes[firstWeek]?.upperBound ?? 0) + gross > overtimeThreshold
                 let pay = allocate(gross - breakMinutes, in: firstWeek)

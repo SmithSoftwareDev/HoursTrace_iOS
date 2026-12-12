@@ -1,6 +1,7 @@
 import SwiftUI
 
 @main
+@MainActor
 struct SplitHoursApp: App {
     @StateObject private var store = TimesheetStore()
     @Environment(\.scenePhase) private var scenePhase

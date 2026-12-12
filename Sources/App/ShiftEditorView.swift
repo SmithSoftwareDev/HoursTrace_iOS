@@ -1,11 +1,14 @@
 import SwiftUI
 
+@MainActor
 struct ShiftEditorView: View {
     @ObservedObject var store: TimesheetStore
+    @State private var revision: UUID
     let existingShift: Shift?
     private let calendar: Calendar
     @Environment(\.dismiss) private var dismiss
 
+    @State private var initial: Shift
     @State private var start: Date
     @State private var end: Date
     @State private var unpaidBreaks: [WorkBreak]
@@ -19,11 +22,13 @@ struct ShiftEditorView: View {
 
     init(store: TimesheetStore, existingShift: Shift?, suggestedDate: Date) {
         self.store = store
+        _revision = State(initialValue: store.revision)
         self.existingShift = existingShift
         let cal = store.document.calendar
         self.calendar = cal
         let fallbackStart = cal.date(bySettingHour: 9, minute: 0, second: 0, of: suggestedDate) ?? suggestedDate
         let fallbackEnd = fallbackStart.addingTimeInterval(3 * 3600)
+        _initial = State(initialValue: existingShift ?? Shift(start: fallbackStart, end: fallbackEnd))
         _start = State(initialValue: existingShift?.start ?? fallbackStart)
         _end = State(initialValue: existingShift?.end ?? fallbackEnd)
         _unpaidBreaks = State(initialValue: existingShift?.unpaidBreaks ?? [])
@@ -32,13 +37,17 @@ struct ShiftEditorView: View {
     }
 
     private var draft: Shift {
-        Shift(id: existingShift?.id ?? UUID(), start: start, end: end,
+        Shift(id: initial.id, start: start, end: end,
               unpaidBreaks: unpaidBreaks, notes: notes,
               legacyBreakMinutes: keepsLegacyBreak ? (existingShift?.legacyBreakMinutes ?? 0) : 0,
               hourlyRate: existingShift?.hourlyRate)
     }
 
+    private var hasChanges: Bool { draft != initial || editsHistoricalRate }
+    private var awaitingEnd: Bool { savedMessage != nil && end == start }
+
     private var previewText: String {
+        if awaitingEnd { return "Choose an end time" }
         let shift = draft
         guard (try? TimeMath.validate(shift)) != nil else { return "Check times and breaks" }
         return ViewFormat.duration(TimeMath.minutes(for: shift))
@@ -47,10 +56,13 @@ struct ShiftEditorView: View {
     var body: some View {
         NavigationStack {
             Form {
+                if let savedMessage {
+                    Text(savedMessage).foregroundStyle(Theme.accent)
+                }
                 Section {
                     dateTimePicker("Start", selection: $start)
                     dateTimePicker("End", selection: $end)
-                    if end <= start && calendar.isDate(start, inSameDayAs: end) {
+                    if end < start && calendar.startOfDay(for: start) == calendar.startOfDay(for: end) {
                         Button("Move end to next day") { moveEndToNextDay() }
                     }
                     LabeledContent("Worked") {
@@ -102,15 +114,6 @@ struct ShiftEditorView: View {
                             .lineLimit(2...5)
                     }
                 }
-                if let savedMessage {
-                    Section { Text(savedMessage).foregroundStyle(Theme.accent) }
-                }
-                if let inlineError {
-                    Section {
-                        Text(inlineError)
-                            .foregroundStyle(.red)
-                    }
-                }
                 if existingShift != nil {
                     Section {
                         Button("Delete this shift", role: .destructive) {
@@ -124,25 +127,27 @@ struct ShiftEditorView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Cancel") { dismiss() }
+                    CloseEditorButton(hasChanges: hasChanges)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Save") { saveShift() }
                         .fontWeight(.bold)
-                        .disabled(!store.isReady)
+                        .disabled(!store.isReady || awaitingEnd)
                 }
                 if existingShift == nil {
                     ToolbarItem(placement: .bottomBar) {
                         Button { saveShift(addAnother: true) } label: {
                             Label("Save & Add Another", systemImage: "plus.circle")
-                        }.disabled(!store.isReady)
+                        }.disabled(!store.isReady || awaitingEnd)
                     }
                 }
             }
-            .confirmationDialog("Delete this shift permanently?", isPresented: $showDeleteConfirmation) {
+            .confirmationDialog("Delete this shift permanently?", isPresented: $showDeleteConfirmation, titleVisibility: .visible) {
                 Button("Delete Shift", role: .destructive) { deleteShift() }
             }
         }
+        .interactiveDismissDisabled(hasChanges)
+        .editorError($inlineError)
         .environment(\.calendar, calendar)
         .environment(\.timeZone, calendar.timeZone)
         .tint(Theme.accent)
@@ -151,7 +156,7 @@ struct ShiftEditorView: View {
 
     private func saveShift(addAnother: Bool = false) {
         inlineError = nil
-        savedMessage = nil
+        guard !awaitingEnd else { return }
         do {
             guard store.document.calendar.timeZone == calendar.timeZone else {
                 throw TimesheetError.invalid("The ledger time zone changed. Reopen the shift before saving.")
@@ -163,18 +168,17 @@ struct ShiftEditorView: View {
                 }
                 try shift.setHourlyRate(cents)
             }
-            try store.upsert(shift, replacing: existingShift)
+            try store.upsert(shift, replacing: existingShift, revision: revision)
             if addAnother {
-                let cal = calendar
-                let defaultStart = cal.date(bySettingHour: 9, minute: 0, second: 0, of: shift.start) ?? shift.start
-                // Use an adjacent start for split shifts on the same day.
-                let nextStart = cal.isDate(shift.end, inSameDayAs: shift.start) ? shift.end : defaultStart
-                start = nextStart
-                end = nextStart.addingTimeInterval(3 * 3600)
+                let next = TimesheetStore.nextShift(after: shift, calendar: calendar)
+                revision = store.revision
+                initial = next
+                start = next.start
+                end = next.end
                 unpaidBreaks = []
                 keepsLegacyBreak = false
                 notes = ""
-                savedMessage = "Shift saved. Enter another interval for the same date."
+                savedMessage = "Shift saved. Set the times for the next interval."
             } else { dismiss() }
         } catch {
             inlineError = error.localizedDescription
@@ -209,7 +213,7 @@ struct ShiftEditorView: View {
     private func deleteShift() {
         guard let existingShift else { return }
         do {
-            try store.delete(existingShift)
+            try store.delete(existingShift, revision: revision)
             dismiss()
         } catch { inlineError = error.localizedDescription }
     }

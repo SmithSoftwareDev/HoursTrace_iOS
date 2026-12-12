@@ -36,7 +36,7 @@ extension TimeMath {
             let escaped = cells.map { value -> String in
                 guard value.utf8.contains(where: { [10, 13, 34, 44].contains($0) }) ||
                     value.hasPrefix("'") else { return value }
-                return "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+                return "\"" + value.replacingOccurrences(of: "\"", with: "\"\"", options: .literal) + "\""
             }
             lines.append(escaped.joined(separator: ","))
         }
@@ -44,6 +44,7 @@ extension TimeMath {
         var cumulative: Int64 = 0
         var allocated = 0
         var exportedBreaks = Set<UUID>()
+        let portions = periodBreakPortions(report)
         for row in report.rows {
             let shift = row.shift
             let rate = shift.hourlyRate!
@@ -65,7 +66,10 @@ extension TimeMath {
             ])
 
             if exportedBreaks.insert(shift.id).inserted {
-                for item in shift.unpaidBreaks where item.end > report.range.start && item.start < report.range.end {
+                for item in shift.unpaidBreaks {
+                    if let portions, portions[shift.id]?.contains(where: {
+                        item.end > $0.start && item.start < $0.end
+                    }) != true { continue }
                     addRow("Timed break", [.id: item.id.uuidString, .shiftID: shift.id.uuidString,
                                            .start: formatter.string(from: item.start), .end: formatter.string(from: item.end)])
                 }
@@ -112,6 +116,11 @@ extension TimeMath {
             .rounding: "Wages rounded once for this report"
         ])
         return Data((lines.joined(separator: "\r\n") + "\r\n").utf8)
+    }
+
+    private static func periodBreakPortions(_ report: PeriodTotals) -> [UUID: [ShiftSlice]]? {
+        guard report.period != .all else { return nil }
+        return Dictionary(grouping: report.slices, by: \.id)
     }
 }
 

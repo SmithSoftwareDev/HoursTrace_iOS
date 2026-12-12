@@ -1,25 +1,59 @@
-# SplitHours local Mac and iPhone acceptance
+# Phase 5 local Mac and iPhone acceptance
 
-Use synthetic records and disposable backups. Apple SDK compilation, signing, and iPhone behavior require local verification.
+Use only disposable data in a fresh test install. Keep existing ledgers and verified backups separate. Record the exact Git commit, Mac model, macOS, Xcode, iPhone model and iOS versions.
 
-## Build and install
+## Choose Xcode
 
-1. Check out the Phase 4 development branch on a Mac and open SplitHours.xcodeproj in an Xcode version that supports the iPhone's iOS version.
-2. Select the SplitHours scheme and run the unsigned build below. Select a development signing team and the paired physical iPhone in Xcode. Use a disposable development bundle identifier if the phone already has a ledger.
-3. Build and run on the physical iPhone. Enable Developer Mode if prompted.
+Check **About This Mac** and **iPhone → Settings → General → About**. The source and SDK floor is Xcode 15.0, Swift 5.9 and iOS 17 SDK on macOS Ventura 13.5. That older Xcode is unsuitable for Sequoia. The phone must run iOS 17 or later. Choose a version that supports both your exact macOS and the phone. Examples for Sequoia follow.
+
+| Installed macOS | Xcode example | Bundled iOS SDK |
+|---|---|---|
+| 15.0 or 15.1 | 16.2 | 18.2 |
+| 15.2 | 16.3 | 18.4 |
+| 15.3 through 15.5 | 16.4 | 18.5 |
+| 15.6 or later in 15.x | 26.3 | 26.2 |
+
+SDK version and device support are separate. Xcode 26.4 requires macOS Tahoe 26.2 or later. Check [Apple’s compatibility table](https://developer.apple.com/support/xcode/) and [older downloads](https://developer.apple.com/download/all/). Host minima and SDKs were cross-checked against [Xcode Releases](https://github.com/xcodereleases/data/tree/main/Sources/XCData). If the phone needs a newer Xcode, confirm the Mac model supports the required macOS before considering an upgrade.
+
+## Checkout and unsigned build
+
+Install the full Xcode app, launch once, accept the license and install iOS support. In Terminal use a fresh directory. Check the printed SHA against the Phase 5 review report before building. Stop on any error or mismatch.
 
 ```sh
+git clone --single-branch --branch phase-5-final-application-audit https://github.com/SplitHoursApp/SplitHoursApp.git SplitHours-acceptance
+cd SplitHours-acceptance
+git switch --detach HEAD
+git rev-parse HEAD
+```
+
+If the SHA matches, continue in the same Terminal window.
+
+```sh
+sw_vers -productVersion
+export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
+xcodebuild -version
 xcodebuild -list -project SplitHours.xcodeproj
 xcodebuild -project SplitHours.xcodeproj -scheme SplitHours -configuration Debug -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
+open SplitHours.xcodeproj
 ```
+
+Adjust DEVELOPER_DIR and open the same Xcode if it has another name. If the scheme is missing, use **Product → Scheme → Manage Schemes → Autocreate Schemes Now** and select SplitHours. The generic build checks compilation only. Optional portable check on the Mac is `swift test`.
+
+## Sign and install locally
+
+1. In **Xcode → Settings → Accounts** add your Apple Account and complete authentication locally. Select the blue project, then **Targets → SplitHours → Signing & Capabilities**. Enable automatic signing, choose your **Personal Team** where available and use a unique disposable bundle ID such as `com.yourname.SplitHoursAcceptance`. Keep signing changes local.
+2. Connect and unlock the iPhone by cable. Trust the Mac, select that iPhone as the run destination, and allow Xcode to pair it. When prompted, enable **Settings → Privacy & Security → Developer Mode**, restart and confirm. If prompted to trust your developer identity, use **General → VPN & Device Management** and verify the identity first.
+3. Choose **Product → Build** and **Run**. Apple signing and first verification may require internet access. [Free provisioning](https://developer.apple.com/support/compare-memberships/) normally expires in seven days. Rebuild with the same team and bundle ID to refresh it. Back up before reinstalling. Never delete a working ledger to fix signing.
 
 ## Navigation and entry
 
+- [ ] Try a swipe down and Cancel after changing each editor. Keep editing, then discard. Check Done with unsaved settings. Verify no changed records. Invalid input must show a visible error and retain the draft.
+- [ ] Rapidly tap Save on a test payment and Save & Add Another on a shift. Each action should record exactly one entry. The next shift has no duration until edited. Cancel it, verify the first shift remains, then remove the test records.
 - [ ] Confirm the three tabs are **Overview**, **Hours**, and **Payments & Expenses**. Check each tab, the gear, the period controls, and both Overview quick actions with VoiceOver and large Dynamic Type on a small iPhone.
 - [ ] Set the default to $15 in Settings with overtime off. In **Hours**, use the calendar button to open Nov 9, 2026. Add 09:00–12:00 and tap **Save & Add Another**. Enter 14:00–17:00 and tap **Save**. Confirm the history and day view each show two intervals and 6 hours, and **Overview** shows $90 in the corresponding week and month.
 - [ ] Edit the first shift to end at 13:00. Confirm 7 hours and $105, then restore the original end time. Try an overlapping interval and a reversed interval. Both must be rejected. Try a break outside a shift and overlapping breaks. Both must be rejected.
 - [ ] Use **Open day** on a date with no records and add a daily note. Confirm it appears in Hours. Add and delete the only shift on that date. Force-close and reopen the app, then edit and delete the note. Confirm the day remains while the note exists and disappears when both the note and shifts are gone.
-- [ ] Enter Nov 10 at 22:00 through 02:00 using **Move end to next day**, then add a timed break from 23:45–00:15. Confirm 1h 45m on each date and 3h 30m combined. Confirm both continuation labels are announced and each day opens the same original shift.
+- [ ] Enter Nov 10 at 22:00 through 02:00 using **Move end to next day**, then add a timed break from 23:45–00:15. Confirm 1h 45m on each date and 3h 30m combined. Confirm both continuation labels are announced. Edit from the second day, verify the change on the first, then delete from either day and check both dates.
 
 ## Payments, expenses, and totals
 
@@ -31,14 +65,29 @@ xcodebuild -project SplitHours.xcodeproj -scheme SplitHours -configuration Debug
 ## Dates and historical rates
 
 - [ ] With the ledger created in America/Chicago, log Nov 7, 2026 at 22:00 through Nov 8 at 02:00, and save a Nov 7 note. Change the device zone to Asia/Tokyo, restart, and verify the note, day and Sunday-start week splits, displayed shift times, and CSV timestamps stay in Chicago time.
-- [ ] In a Chicago ledger, enter Mar 8, 2026 01:30 through 03:30 and verify one elapsed hour. Try the overnight shortcut from Mar 7 with an end clock of 02:30. It should ask for a valid end time. On Nov 1 select both occurrences of 01:30 in one shift and verify one elapsed hour and distinct offsets in CSV.
+- [ ] In a Chicago ledger, enter Mar 8, 2026 01:30 through 03:30 and verify one elapsed hour. Try the overnight shortcut from Mar 7 with an end clock of 02:30. It should ask for a valid end time. On Nov 1 select both occurrences of 01:30 in one shift and verify one elapsed hour and distinct offsets in CSV. Delete that test shift. Try 01:10–01:20 twice, once per occurrence. Verify both rows show different offsets in Hours.
 - [ ] In a fresh ledger, record an hour at a $15 default, change the default to $20, and record a second hour. Confirm the two shifts contribute $35. Edit the first shift's note and verify the total. Enable **Set historical rate** on that shift, enter $18, and verify the two shifts contribute $38. Confirm the CSV shows both rates.
 - [ ] Switch the workweek start in Settings and confirm the weekly grouping changes as expected. Verify existing shift rates are preserved.
 
-## Offline data, Files, and recovery
+## Offline data, Files and recovery
 
-- [ ] In Airplane Mode with Wi-Fi off, add, edit, and delete test records. Force-close and reopen the app and verify the expected data. Where Files exposes the app folder, confirm the working and previous-version files are present.
-- [ ] While Overview is on an empty past week, choose **Settings → Export all records as CSV**. Save to On My iPhone. Confirm it contains shifts from other weeks, timed breaks, daily notes, and all transaction categories. Verify the balance and totals against **All time**, then check that the same export action opens Files for optional iCloud Drive storage.
-- [ ] Choose **Export JSON backup** and save to Files. Change records, start a restore and cancel it, then restore the original backup with confirmation. Verify saved rates, ledger zone, all records, and totals. Check **Recover previous local version** with disposable data.
-- [ ] Attempt to restore corrupted JSON. Confirm the app reports the error and existing records stay available.
-- [ ] Import disposable schema 1 and 2 backups and a legacy web backup. Verify original records, notes, inferred zone, and legacy wage estimates. For Native v0.2, verify each positive advance becomes one editable payment and untimed overnight breaks show uncertainty. Export and restore schema 3 to verify rates and provenance persist.
+- [ ] In Airplane Mode with Wi-Fi off, save and reopen records. Lock, wait, unlock and retry if needed. Confirm the ledger remains intact and the working and previous files are hidden from Files and Finder. Test launch, scrolling and Save with a larger synthetic ledger. Record freezes, crashes or delayed feedback.
+- [ ] With Overview on an empty week, cancel both exports. Expect no new success message. Export all CSV to a separate folder in On My iPhone. Check every category, timed break, rate source, zone, shift ID, daily note, and Total against All time. Include a quoted multiline note and a note beginning with `=1+2`. Inspect as plain text. Optionally repeat via iCloud Drive while online.
+- [ ] Export JSON as A and record counts, hours, balance and rate settings. Add one $1 payment and export B. Cancel the file picker, then select A and cancel replacement. B must remain. Confirm replacement with A, relaunch, and compare records and totals with A. Without making any other save, recover the previous version. Relaunch and verify B, including the $1 difference. A filename or success message alone is insufficient.
+- [ ] Try a disposable file containing only `{` with a .json extension and an unavailable provider file. Confirm an error and unchanged B. If the provider cannot be made unavailable, record that check as untested.
+- [ ] For migration use the disposable acceptance files or synthetic inputs from `Tests/MigrationTests.swift` and `Tests/HistoricalStabilityTests.swift`. Check schemas 1 and 2, including one payment per positive advance, legacy estimate labels, unknown break times and inferred zone. Confirm schema 3 JSON round-trip after travel.
+
+### Optional debugger check for device file protection
+
+After two saves pause the running test app in Xcode. Inspect the built Info.plist for absent or false file-sharing and open-in-place flags, and the bundle for PrivacyInfo.xcprivacy. In the debugger console inspect only the protection attributes. Both should report NSFileProtectionComplete on a passcode-enabled test device.
+
+```
+expr -l Swift -- import Foundation
+expr -l Swift -- let $dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+po try FileManager.default.attributesOfItem(atPath: $dir.appendingPathComponent("timesheet.json").path)[.protectionKey]
+po try FileManager.default.attributesOfItem(atPath: $dir.appendingPathComponent("previous-timesheet.json").path)[.protectionKey]
+```
+
+## Report results
+
+Return the recorded versions and commit, failed checklist step, exact synthetic inputs, ledger zone, expected and observed results, and whether relaunch reproduced it. For build failures include the first full compiler or signing diagnostic with file and line from Xcode’s Report navigator. Redact account names, paths with personal details, team and device identifiers, signing material and any private data. Stop on unexplained data changes. Keep the disposable backups separate and avoid further saves until investigated.

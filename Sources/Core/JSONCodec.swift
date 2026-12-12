@@ -4,6 +4,20 @@ public enum JSONCodec {
     // Allow room for saved rates when upgrading a previously full 64 MB file.
     private static let maximumBytes = 72_000_000
 
+    // Bound memory even if a Files provider supplies an incorrect size or
+    // the file grows during a read. A short read is not necessarily EOF.
+    static func readFile(_ url: URL) throws -> Data {
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        var data = Data()
+        while let chunk = try file.read(upToCount: min(1_048_576, maximumBytes + 1 - data.count)),
+              !chunk.isEmpty {
+            data.append(chunk)
+            try validateSize(data)
+        }
+        return data
+    }
+
     public static func encode(_ document: TimesheetDocument) throws -> Data {
         try TimeMath.validate(document)
         let encoder = JSONEncoder()
@@ -71,19 +85,33 @@ public enum JSONCodec {
     // JSONDecoder collapses duplicate keys and can round fractional JSON numbers
     // to Int. Inspect the original UTF-8 tokens before trusting decoded records.
     private static func checkFields(in data: Data, schema: Int?) throws {
-        let nativeFields: Set<String> = ["shifts", "receivedCents", "unpaidBreakMinutes", "payPeriodAnchor"]
-        let currentFields: Set<String> = [
-            "dailyNotes", "transactions", "unpaidBreaks", "legacyBreakMinutes", "amountCents", "legacyShiftID"
-        ]
-        let webFields: Set<String> = ["entries", "breakMinutes", "formatVersion", "weekStartsOn", "overtimeAfterMinutes"]
-        let stableHistoryFields: Set<String> = ["ledgerTimeZone", "hourlyRate"]
-        let incompatible: Set<String>
-        switch schema {
-        case nil: incompatible = nativeFields.union(currentFields).union(stableHistoryFields)
-        case 1: incompatible = webFields.union(currentFields).union(stableHistoryFields)
-        case 2: incompatible = webFields.union(stableHistoryFields)
-        default: incompatible = webFields
+        // Native schemas have fixed containers. JSONDecoder alone ignores a
+        // misplaced collection, even if it contains the only copy of a record.
+        var root: Set<String> = ["schemaVersion", "settings", "shifts"]
+        var shift: Set<String> = ["id", "start", "end", "notes"]
+        if schema == 1 {
+            shift.formUnion(["receivedCents", "unpaidBreakMinutes"])
+        } else {
+            root.formUnion(["dailyNotes", "transactions"])
+            shift.formUnion(["unpaidBreaks", "legacyBreakMinutes"])
+            if schema == 3 {
+                root.insert("ledgerTimeZone")
+                shift.insert("hourlyRate")
+            }
         }
+        let native: [String: Set<String>] = [
+            "root": root, "shifts": shift,
+            "settings": ["jobName", "hourlyRateCents", "weekStartsMonday", "overtimeAfter40Hours", "payPeriodAnchor"],
+            "unpaidBreaks": ["id", "start", "end"],
+            "hourlyRate": ["cents", "source"],
+            "ledgerTimeZone": ["identifier", "source"],
+            "dailyNotes": ["day", "text"],
+            "transactions": ["id", "day", "category", "description", "amountCents", "notes", "legacyShiftID"]
+        ]
+        let nativeOnly: Set<String> = [
+            "shifts", "receivedCents", "unpaidBreakMinutes", "payPeriodAnchor", "dailyNotes", "transactions",
+            "unpaidBreaks", "legacyBreakMinutes", "amountCents", "legacyShiftID", "ledgerTimeZone", "hourlyRate"
+        ]
         let integerFields: Set<String> = [
             "hourlyRateCents", "cents", "amountCents", "receivedCents", "legacyBreakMinutes", "unpaidBreakMinutes",
             "breakMinutes", "schemaVersion", "formatVersion", "version", "weekStartsOn", "overtimeAfterMinutes"
@@ -93,6 +121,7 @@ public enum JSONCodec {
             let quote = UInt8(ascii: "\"")
             let whitespace = " \t\r\n".utf8
             var objects: [Set<String>] = []
+            var fieldPath = ["root"]
             var index = 0
             func skipWhitespace() {
                 while index < bytes.count && whitespace.contains(bytes[index]) { index += 1 }
@@ -102,8 +131,12 @@ public enum JSONCodec {
                 index += 1
                 switch token {
                 case 0: throw TimesheetError.invalid("Use a UTF-8 JSON backup.")
-                case UInt8(ascii: "{"): objects.append([])
-                case UInt8(ascii: "}"): _ = objects.popLast()
+                case UInt8(ascii: "{"):
+                    objects.append([])
+                    fieldPath.append("")
+                case UInt8(ascii: "}"):
+                    _ = objects.popLast()
+                    _ = fieldPath.popLast()
                 case quote: // Quoted string. Only a following colon makes it a field name.
                     let start = index
                     var escaped = false
@@ -124,9 +157,12 @@ public enum JSONCodec {
                     guard objects[objects.count - 1].insert(key).inserted else {
                         throw TimesheetError.invalid("A backup object contains a duplicate field.")
                     }
-                    guard !incompatible.contains(key) else {
-                        throw TimesheetError.invalid("The backup mixes incompatible ledger formats.")
+                    let container = fieldPath[objects.count - 1]
+                    let allowed = schema == nil ? !nativeOnly.contains(key) : native[container]?.contains(key) == true
+                    guard allowed else {
+                        throw TimesheetError.invalid("The backup has unexpected or misplaced fields.")
                     }
+                    fieldPath[objects.count] = key
                     if integerFields.contains(key) {
                         index += 1
                         skipWhitespace()

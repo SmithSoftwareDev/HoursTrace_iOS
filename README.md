@@ -1,6 +1,6 @@
 # SplitHours Native
 
-SplitHours is an offline SwiftUI work ledger for iPhone. Phase 4 is a development candidate. Xcode compilation, signing, and physical iPhone acceptance are required before using it for paid work.
+SplitHours is an offline SwiftUI work ledger for iPhone. Phase 5 is a candidate for local acceptance with disposable records. Xcode compilation, signing, and physical iPhone acceptance are required before using it for paid work.
 
 ## Work ledger
 
@@ -8,55 +8,23 @@ SplitHours is an offline SwiftUI work ledger for iPhone. Phase 4 is a developmen
 - **Hours** lists days from newest to oldest with work intervals, daily hours, and notes. Tap a day to edit its shifts or note. Use the calendar button to open a date with no entries yet. A note stays in Hours after the last shift on its date is deleted.
 - **Payments & Expenses** lists dated transactions. Use **+** to add a payment, additional compensation, reimbursable expense, or non-reimbursable expense. Tap an entry to edit or delete it.
 
-To enter work, tap **Add hours**, set the start and end, and add an unpaid break with its own times if needed. The form shows the applied hourly rate and accepts an optional shift note. For overnight work, select the following date or use **Move end to next day** when offered. **Save & Add Another** keeps the editor open for another interval. Historical rates can be deliberately changed from an existing shift.
+To enter work, tap **Add hours**, set the start and end, and add an unpaid break with its own times if needed. The form shows the applied hourly rate and accepts an optional shift note. For overnight work, select the following date or use **Move end to next day** when offered. **Save & Add Another** saves once and opens another interval with no duration. Set its end before saving. Cancel discards only the open draft after confirmation. Historical rates can be deliberately changed from an existing shift.
 
 Open the gear in **Overview** for the default rate, workweek settings, the ledger time zone, and the data tools. **Export JSON backup** saves a restorable copy. **Export all records as CSV** saves every shift, break, note, and transaction regardless of the selected Overview period.
 
-## Install and build on your macOS Sequoia MacBook
+## Local acceptance on Mac and iPhone
 
-**Required:** A compatible Xcode install. Apple lists **Xcode 26.3** as supporting macOS Sequoia **15.6 or later** and iOS 26.2 device support. Your iPhone's installed iOS release must be compatible with the available Xcode; confirm `xcodebuild -version` and your iPhone version. No Xcode tools are available in the Linux build environment used to generate this project.
+Follow the [checkout, build, signing and physical iPhone checklist](TEST_PLAN.md). Use the exact reviewed commit and a separate test bundle ID. The project targets iPhone on iOS 17 or later. Its source and SDK minimum is Xcode 15.0 with Swift 5.9 on macOS Ventura 13.5. Choose a compatible newer Xcode on Sequoia. Check the installed iOS version and Xcode’s device support separately.
 
-1. Check out the development candidate locally on the Mac.
-2. Open `SplitHours.xcodeproj` in Xcode.
-3. Select the blue **SplitHours project** → **SplitHours target** → **Signing & Capabilities**. Choose your Apple Account's development team. Change the sample bundle identifier `org.example.SplitHoursNative` to a unique identifier you control.
-4. Plug your iPhone into the Mac and **Trust** it when asked. If prompted, enable **Developer Mode** in iOS Settings → Privacy & Security, then reboot and confirm.
-5. Select your physical iPhone (not a simulator) as the run destination.
-6. In Xcode, use **Product → Build** (⌘B), then **Product → Run** (⌘R).
-7. Record any compile/signing errors exactly. A real build and device run are the remaining verification gates.
-
-With a free Apple Personal Team, provisioning profiles expire after seven days and the app will periodically need to be rebuilt or reprovisioned. Export a JSON backup before uninstalling or changing the bundle identifier; uninstalling can erase the local app container.
-
-### If Xcode fails
-
-From a Mac Terminal in the extracted project folder:
-
-```sh
-xcodebuild -version
-xcodebuild -list -project SplitHours.xcodeproj
-xcodebuild -project SplitHours.xcodeproj -scheme SplitHours -configuration Debug -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
-```
-
-The last command performs an unsigned generic iOS build, **not** an app installation. Running on your iPhone requires signing. Build settings may need updates for your local Mac and selected Xcode version.
-
-### Local portable tests
-
-With Swift 5.9+ installed on macOS or Debian:
-
-```sh
-swift test
-```
-
-The portable suite covers calculations, migration, CSV and JSON, and disk recovery. [Physical iPhone acceptance tests](TEST_PLAN.md) cover the Apple-specific workflows.
+Run `swift test` for portable calculations, storage, the editor save paths and formatting. The Linux suite excludes the Apple UI, file provider and device protection code. [Phase 5 audit and limits](docs/PHASE_5_AUDIT.md)
 
 ## Where records are stored
 
-The authoritative working file is automatically saved under the **app's local Documents directory** as `timesheet.json`. The file stays on the iPhone without requiring iCloud. A `previous-timesheet.json` snapshot is written before successful changes, as a limited recovery option. Both files are unencrypted, human-readable JSON.
+The working file remains in the app’s local Documents directory as `timesheet.json`. A successful change normally keeps one previous version in `previous-timesheet.json`. Recovery replaces the whole ledger. A later save can rotate the only recovery copy. Verify a restore by reopening and checking the actual records and totals.
 
-`UIFileSharingEnabled` and `LSSupportsOpeningDocumentsInPlace` are configured to make the Documents directory visible in Files, where supported. Never edit `timesheet.json` in Files while SplitHours is running: the app rejects unexpected external modifications to prevent overwriting your edits.
+**Before upgrading**, export JSON and move any exports saved inside the old SplitHours folder to a separate location. Phase 5 turns off public Documents sharing so Files cannot directly edit or delete the active ledger. The app requests iOS Complete Protection for its internal files. Use a device passcode. The files contain readable JSON once accessible. System backups, memory, screenshots and exported copies have separate protections.
 
-Use **Settings → Export JSON backup** to save a separate copy to Files. Select iCloud Drive in Files to place a manual backup there. Select On My iPhone to keep the copy on the device.
-
-**Important:** Back up frequently and before app deletion/reinstallation. A single local app container is not a substitute for a separate backup.
+Use **Settings → Export JSON backup** for a complete copy in Files. Choose a separate folder under On My iPhone or choose iCloud Drive manually. CSV is for review. Neither export is password protected by SplitHours. Keep an independent, verified backup before deleting the app, changing bundle ID or restoring. Removing the app can erase its container.
 
 ## Calculation rules
 

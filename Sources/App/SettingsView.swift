@@ -1,9 +1,10 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+@MainActor
 struct SettingsView: View {
     @ObservedObject var store: TimesheetStore
-    @Environment(\.dismiss) private var dismiss
+    @State private var revision: UUID
 
     @State private var loadedSettings: JobSettings
     @State private var jobName: String
@@ -15,9 +16,10 @@ struct SettingsView: View {
     @State private var exportKind = ExportKind.json
     @State private var isExporting = false
     @State private var isImporting = false
-    @State private var pendingRestore: TimesheetDocument?
+    @State private var pendingRestore: DiskStore.Replacement?
     @State private var confirmRestore = false
-    @State private var confirmRecovery = false
+    @State private var busy = false
+    @State private var issue: String?
     @State private var inlineMessage: String?
 
     private enum ExportKind {
@@ -40,6 +42,7 @@ struct SettingsView: View {
 
     init(store: TimesheetStore) {
         self.store = store
+        _revision = State(initialValue: store.revision)
         _loadedSettings = State(initialValue: store.document.settings)
         _jobName = State(initialValue: store.document.settings.jobName)
         _hourlyRate = State(initialValue: ViewFormat.rateText(store.document.settings.hourlyRateCents))
@@ -47,9 +50,17 @@ struct SettingsView: View {
         _overtimeAfter40Hours = State(initialValue: store.document.settings.overtimeAfter40Hours)
     }
 
+    private var hasChanges: Bool {
+        jobName != loadedSettings.jobName || hourlyRate != ViewFormat.rateText(loadedSettings.hourlyRateCents) ||
+            weekStartsMonday != loadedSettings.weekStartsMonday ||
+            overtimeAfter40Hours != loadedSettings.overtimeAfter40Hours
+    }
+
     var body: some View {
         NavigationStack {
             Form {
+                if busy { ProgressView("Preparing file…") }
+                if let inlineMessage { Text(inlineMessage) }
                 Section {
                     TextField("Job name", text: $jobName)
                     LabeledContent("Default rate (USD)") {
@@ -68,6 +79,7 @@ struct SettingsView: View {
                 } footer: {
                     Text("The default rate applies to new shifts. Changing overtime or the workweek start can recalculate historical overtime.")
                 }
+                .disabled(!store.isReady)
                 Section {
                     Button {
                         prepareExport(.json)
@@ -82,13 +94,16 @@ struct SettingsView: View {
                     }
                     .disabled(!store.isReady)
                     Button {
+                        inlineMessage = nil
+                        pendingRestore = nil
                         isImporting = true
                     } label: {
                         Label("Restore JSON backup", systemImage: "square.and.arrow.down")
                     }
                     if store.previousSnapshotAvailable {
                         Button {
-                            confirmRecovery = true
+                            inlineMessage = nil
+                            review(nil)
                         } label: {
                             Label("Recover previous local version", systemImage: "arrow.uturn.backward.circle")
                         }
@@ -96,76 +111,78 @@ struct SettingsView: View {
                 } header: {
                     Text("Data")
                 } footer: {
-                    Text("Use JSON to restore a ledger. Choose On My iPhone or iCloud Drive in Files.")
-                }
-                Section("Ledger time zone") {
-                    Text(store.document.ledgerTimeZone.identifier)
-                    if store.document.ledgerTimeZone.source == .legacyInferred {
-                        Text("This ledger uses the time zone at upgrade or import. The older file had no saved time zone.")
-                            .font(.footnote)
+                    if hasChanges {
+                        Text("Save or discard settings changes before using Files or recovery.")
+                    } else {
+                        Text("Use JSON to restore a ledger. Choose On My iPhone or iCloud Drive in Files.")
                     }
                 }
-                if let inlineMessage {
-                    Section("Status") {
-                        Text(inlineMessage)
+                .disabled(hasChanges)
+                if store.isReady {
+                    Section("Ledger time zone") {
+                        Text(store.document.ledgerTimeZone.identifier)
+                        if store.document.ledgerTimeZone.source == .legacyInferred {
+                            Text("This ledger uses the time zone at upgrade or import. The older file had no saved time zone.")
+                                .font(.footnote)
+                        }
                     }
                 }
             }
+            .disabled(busy)
             .ledgerList()
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
+                    CloseEditorButton(title: "Done", hasChanges: hasChanges).disabled(busy)
                 }
             }
             .fileExporter(isPresented: $isExporting,
                           document: exportFile,
                           contentType: exportKind.contentType,
                           defaultFilename: exportKind.filename(for: LedgerDay(containing: Date(), calendar: store.document.calendar))) { result in
-                switch result {
-                case .success: inlineMessage = "Export saved to Files."
-                case .failure(let error): inlineMessage = "Export failed: \(error.localizedDescription)"
+                Task { @MainActor in
+                    switch result {
+                    case .success: inlineMessage = "Export saved to Files."
+                    case .failure(let error): issue = "Export failed: \(error.localizedDescription)"
+                    }
                 }
             }
             .fileImporter(isPresented: $isImporting, allowedContentTypes: [.json]) { result in
-                receiveImport(result)
+                Task { @MainActor in await receiveImport(result) }
             }
             .confirmationDialog("Replace all current records and settings?", isPresented: $confirmRestore,
-                                titleVisibility: .visible) {
-                Button("Replace with backup", role: .destructive) {
-                    guard let pendingRestore else { return }
+                                titleVisibility: .visible, presenting: pendingRestore) { preview in
+                Button(preview.isRecovery ? "Recover previous version" : "Replace with backup", role: .destructive) {
                     do {
-                        try store.restore(pendingRestore)
+                        try store.restore(preview)
                         reloadFormSettings()
-                        inlineMessage = "Backup restored and saved locally."
-                    } catch { inlineMessage = "Restore failed: \(error.localizedDescription)" }
-                    self.pendingRestore = nil
+                        inlineMessage = "Ledger restored and read back from local storage."
+                    } catch { issue = "Could not verify restore. " + error.localizedDescription }
+                    pendingRestore = nil
                 }
                 Button("Cancel", role: .cancel) { pendingRestore = nil }
-            } message: {
-                if let pendingRestore {
-                    let zone = pendingRestore.ledgerTimeZone
-                    Text("This replaces the active records. After restoring, the ledger will use \(zone.identifier).")
-                }
-            }
-            .confirmationDialog("Recover the previous local timesheet?", isPresented: $confirmRecovery) {
-                Button("Recover previous version", role: .destructive) {
-                    do {
-                        try store.recoverPrevious()
-                        reloadFormSettings()
-                        inlineMessage = "Previous file restored and saved locally."
-                    } catch { inlineMessage = "Recovery failed: \(error.localizedDescription)" }
-                }
+            } message: { preview in
+                Text(replacementSummary(preview.document))
             }
         }
+        .interactiveDismissDisabled(hasChanges || busy)
+        .editorError($issue)
         .environment(\.calendar, store.document.calendar)
         .environment(\.timeZone, store.document.calendar.timeZone)
         .tint(Theme.accent)
         .preferredColorScheme(.dark)
     }
 
+    private func replacementSummary(_ incoming: TimesheetDocument) -> String {
+        let zone = incoming.ledgerTimeZone
+        let counts = "\(incoming.shifts.count) shifts, \(incoming.dailyNotes.count) notes, \(incoming.transactions.count) transactions."
+        let source = zone.source == .legacyInferred ? " The time zone was inferred." : ""
+        return "\(counts) Ledger zone \(zone.identifier).\(source) This replaces your ledger. Export a backup first."
+    }
+
     private func reloadFormSettings() {
+        revision = store.revision
         let settings = store.document.settings
         loadedSettings = settings
         jobName = settings.jobName
@@ -176,7 +193,7 @@ struct SettingsView: View {
 
     private func saveSettings() {
         guard let cents = ViewFormat.parseCents(hourlyRate) else {
-            inlineMessage = "Enter a valid rate with at most two decimal places."
+            issue = "Enter a valid rate with at most two decimal places."
             return
         }
         do {
@@ -185,36 +202,48 @@ struct SettingsView: View {
             settings.hourlyRateCents = cents
             settings.weekStartsMonday = weekStartsMonday
             settings.overtimeAfter40Hours = overtimeAfter40Hours
-            try store.saveSettings(settings, replacing: loadedSettings)
-            loadedSettings = settings
+            try store.saveSettings(settings, replacing: loadedSettings, revision: revision)
+            reloadFormSettings()
             inlineMessage = "Job settings saved locally."
-        } catch { inlineMessage = error.localizedDescription }
+        } catch { issue = error.localizedDescription }
     }
 
     private func prepareExport(_ kind: ExportKind) {
-        do {
-            let data: Data
-            switch kind {
-            case .json: data = try store.backupData()
-            case .csv: data = try store.allRecordsCSV()
-            }
-            exportKind = kind
-            exportFile = LedgerExportFile(contents: data)
-            isExporting = true
-        } catch { inlineMessage = "Cannot export: \(error.localizedDescription)" }
+        guard !busy else { return }
+        inlineMessage = nil
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                let data: Data
+                switch kind {
+                case .json: data = try await store.backupData()
+                case .csv: data = try await store.allRecordsCSV()
+                }
+                exportKind = kind
+                exportFile = LedgerExportFile(contents: data)
+                isExporting = true
+            } catch { issue = "Cannot export. " + error.localizedDescription }
+        }
     }
 
-    private func receiveImport(_ result: Result<URL, Error>) {
+    private func receiveImport(_ result: Result<URL, Error>) async {
+        busy = true
+        defer { busy = false }
         do {
             let url = try result.get()
-            let access = url.startAccessingSecurityScopedResource()
-            defer { if access { url.stopAccessingSecurityScopedResource() } }
-            let raw = try Data(contentsOf: url)
-            let decoded = try JSONCodec.decode(raw)
-            pendingRestore = decoded
+            let incoming = try await Task.detached { try BackupReader.read(url) }.value
+            review(incoming)
+        } catch { issue = "Cannot read backup. " + error.localizedDescription }
+    }
+
+    private func review(_ incoming: TimesheetDocument?) {
+        do {
+            pendingRestore = try store.previewReplacement(backup: incoming)
             confirmRestore = true
         } catch {
-            inlineMessage = "Cannot read backup: \(error.localizedDescription)"
+            pendingRestore = nil
+            issue = "Cannot replace the ledger. " + error.localizedDescription
         }
     }
 }
