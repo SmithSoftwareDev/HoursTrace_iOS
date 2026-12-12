@@ -1,0 +1,19 @@
+name: Swift tests
+on:
+  push:
+    paths: ['Sources/Core/**', 'Tests/**', 'Package.swift', '.github/workflows/swift.yml']
+  pull_request:
+    paths: ['Sources/Core/**', 'Tests/**', 'Package.swift', '.github/workflows/swift.yml']
+  workflow_dispatch:
+concurrency:
+  group: swift-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    container: swift:6.0-jammy
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift --version
+      - run: swift test

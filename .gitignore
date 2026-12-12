@@ -9,3 +9,12 @@ xcuserdata/
 *.p12
 *.cer
 *.json.bak
+
+# Local private data and signing material
+timesheet.json
+*.xcarchive/
+*.p8
+*.key
+*.pem
+*.p12
+Backups/

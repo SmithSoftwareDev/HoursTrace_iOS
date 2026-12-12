@@ -104,3 +104,7 @@ Use **Settings & Backup → Export JSON backup** to save a separate copy to File
 The app source contains no URLSession, networking, WebView, analytics SDKs, advertising ID use, accounts, or telemetry. The privacy manifest declares no tracking or collection by the app. Apple's own installation, signing, and optional iCloud Drive operations are outside the application's code and may involve network services.
 
 MIT-licensed original code. This project borrows functional requirements but does not copy proprietary code or design assets from Shift & Hours Tracker: Pay Log.
+
+## Repository development
+
+The portable Foundation package is tested with Swift 6.0 using `swift test`. GitHub Actions runs this suite on ubuntu-24.04 in the Swift 6.0 Jammy container. See [architecture and development](docs/ARCHITECTURE.md) and [agent instructions](AGENTS.md). Apple builds and iPhone tests are performed locally by the developer. Never commit personal records, backups, or signing credentials.
