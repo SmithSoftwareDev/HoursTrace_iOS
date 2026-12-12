@@ -1,0 +1,139 @@
+Building for debugging...
+[0/4] Write sources
+[2/4] Write swift-version--1BA0962812E73E12.txt
+[4/6] Emitting module SplitHoursLogic
+[5/6] Compiling SplitHoursLogic TimeMath.swift
+[7/15] Compiling SplitHoursLogicTests TimesheetTests.swift
+[8/15] Emitting module SplitHoursLogicTests
+[9/16] /mnt/data/sh-review/SplitHours-Native-v0.2/.build/x86_64-unknown-linux-gnu/debug/SplitHoursLogicPackageDiscoveredTests.derived/all-discovered-tests.swift
+[10/17] Write sources
+[11/17] Wrapping AST for SplitHoursLogicTests for debugging
+[13/19] Compiling SplitHoursLogicPackageDiscoveredTests SplitHoursLogicTests.swift
+[14/19] Emitting module SplitHoursLogicPackageDiscoveredTests
+[15/20] Compiling SplitHoursLogicPackageDiscoveredTests all-discovered-tests.swift
+[16/21] /mnt/data/sh-review/SplitHours-Native-v0.2/.build/x86_64-unknown-linux-gnu/debug/SplitHoursLogicPackageTests.derived/runner.swift
+[17/22] Write sources
+[18/22] Wrapping AST for SplitHoursLogicPackageDiscoveredTests for debugging
+[20/24] Emitting module SplitHoursLogicPackageTests
+[21/24] Compiling SplitHoursLogicPackageTests runner.swift
+[22/24] Write Objects.LinkFileList
+[23/24] Linking SplitHoursLogicPackageTests.xctest
+Build complete! (2.89s)
+Test Suite 'All tests' started at 2026-12-12 05:37:32.279
+Test Suite 'debug.xctest' started at 2026-12-12 05:37:32.281
+Test Suite 'AdditionalIntegrityTests' started at 2026-12-12 05:37:32.281
+Test Case 'AdditionalIntegrityTests.testEditedThenDeletedShiftRecalculates' started at 2026-12-12 05:37:32.281
+Test Case 'AdditionalIntegrityTests.testEditedThenDeletedShiftRecalculates' passed (0.002 seconds)
+Test Case 'AdditionalIntegrityTests.testInvalidReplacementDoesNotClobberExistingFile' started at 2026-12-12 05:37:32.283
+Test Case 'AdditionalIntegrityTests.testInvalidReplacementDoesNotClobberExistingFile' passed (0.005 seconds)
+Test Case 'AdditionalIntegrityTests.testLegacySpringForwardImpossibleTimeRejected' started at 2026-12-12 05:37:32.288
+Test Case 'AdditionalIntegrityTests.testLegacySpringForwardImpossibleTimeRejected' passed (0.001 seconds)
+Test Case 'AdditionalIntegrityTests.testMoreThanThousandRecordsAreIncludedWithoutRangeCutoff' started at 2026-12-12 05:37:32.289
+Test Case 'AdditionalIntegrityTests.testMoreThanThousandRecordsAreIncludedWithoutRangeCutoff' passed (0.002 seconds)
+Test Suite 'AdditionalIntegrityTests' passed at 2026-12-12 05:37:32.291
+	 Executed 4 tests, with 0 failures (0 unexpected) in 0.01 (0.01) seconds
+Test Suite 'DiskStoreTests' started at 2026-12-12 05:37:32.291
+Test Case 'DiskStoreTests.testBackupRestoreReplacesFileSafely' started at 2026-12-12 05:37:32.291
+Test Case 'DiskStoreTests.testBackupRestoreReplacesFileSafely' passed (0.108 seconds)
+Test Case 'DiskStoreTests.testBootstrapsEmptyWorkingJSON' started at 2026-12-12 05:37:32.399
+Test Case 'DiskStoreTests.testBootstrapsEmptyWorkingJSON' passed (0.001 seconds)
+Test Case 'DiskStoreTests.testCorruptedPrimaryPreservesPreviousAndRefusesReset' started at 2026-12-12 05:37:32.400
+Test Case 'DiskStoreTests.testCorruptedPrimaryPreservesPreviousAndRefusesReset' passed (0.003 seconds)
+Test Case 'DiskStoreTests.testRejectsStaleExternalChanges' started at 2026-12-12 05:37:32.403
+Test Case 'DiskStoreTests.testRejectsStaleExternalChanges' passed (0.003 seconds)
+Test Case 'DiskStoreTests.testSaveAndReopenPreservesMultipleShifts' started at 2026-12-12 05:37:32.406
+Test Case 'DiskStoreTests.testSaveAndReopenPreservesMultipleShifts' passed (0.003 seconds)
+Test Suite 'DiskStoreTests' passed at 2026-12-12 05:37:32.409
+	 Executed 5 tests, with 0 failures (0 unexpected) in 0.118 (0.118) seconds
+Test Suite 'PeriodReportTests' started at 2026-12-12 05:37:32.409
+Test Case 'PeriodReportTests.testAnchorRoundTripAndOldBackupWithoutAnchor' started at 2026-12-12 05:37:32.409
+Test Case 'PeriodReportTests.testAnchorRoundTripAndOldBackupWithoutAnchor' passed (0.0 seconds)
+Test Case 'PeriodReportTests.testBiweeklyOvertimeResetsEachWorkweek' started at 2026-12-12 05:37:32.410
+Test Case 'PeriodReportTests.testBiweeklyOvertimeResetsEachWorkweek' passed (0.001 seconds)
+Test Case 'PeriodReportTests.testCSVIncludesRowsAndEscapesUntrustedText' started at 2026-12-12 05:37:32.410
+Test Case 'PeriodReportTests.testCSVIncludesRowsAndEscapesUntrustedText' passed (0.002 seconds)
+Test Case 'PeriodReportTests.testCSVRoundingAllocationReconcilesToReportTotal' started at 2026-12-12 05:37:32.412
+Test Case 'PeriodReportTests.testCSVRoundingAllocationReconcilesToReportTotal' passed (0.001 seconds)
+Test Case 'PeriodReportTests.testDayIncludesEverySplitShift' started at 2026-12-12 05:37:32.413
+Test Case 'PeriodReportTests.testDayIncludesEverySplitShift' passed (0.0 seconds)
+Test Case 'PeriodReportTests.testDayOvertimeIncludesEarlierDaysOfSameWeek' started at 2026-12-12 05:37:32.413
+Test Case 'PeriodReportTests.testDayOvertimeIncludesEarlierDaysOfSameWeek' passed (0.001 seconds)
+Test Case 'PeriodReportTests.testEmptyReportHasZeroTotals' started at 2026-12-12 05:37:32.414
+Test Case 'PeriodReportTests.testEmptyReportHasZeroTotals' passed (0.0 seconds)
+Test Case 'PeriodReportTests.testMonthBoundaryUsesStartDateAndHalfOpenRange' started at 2026-12-12 05:37:32.414
+Test Case 'PeriodReportTests.testMonthBoundaryUsesStartDateAndHalfOpenRange' passed (0.0 seconds)
+Test Case 'PeriodReportTests.testMonthOvertimeAccountsForPreviousMonthWeekContext' started at 2026-12-12 05:37:32.414
+Test Case 'PeriodReportTests.testMonthOvertimeAccountsForPreviousMonthWeekContext' passed (0.0 seconds)
+Test Case 'PeriodReportTests.testNewReportIncludesRecordBeyondThousand' started at 2026-12-12 05:37:32.414
+Test Case 'PeriodReportTests.testNewReportIncludesRecordBeyondThousand' passed (0.002 seconds)
+Test Case 'PeriodReportTests.testTwoWeekAnchorAndPreviousCycle' started at 2026-12-12 05:37:32.416
+Test Case 'PeriodReportTests.testTwoWeekAnchorAndPreviousCycle' passed (0.0 seconds)
+Test Case 'PeriodReportTests.testTwoWeekPeriodSpanningDSTUsesCalendarDays' started at 2026-12-12 05:37:32.417
+Test Case 'PeriodReportTests.testTwoWeekPeriodSpanningDSTUsesCalendarDays' passed (0.0 seconds)
+Test Case 'PeriodReportTests.testWeeklyReportMatchesExistingEngineAndRoundsOnce' started at 2026-12-12 05:37:32.417
+Test Case 'PeriodReportTests.testWeeklyReportMatchesExistingEngineAndRoundsOnce' passed (0.0 seconds)
+Test Suite 'PeriodReportTests' passed at 2026-12-12 05:37:32.417
+	 Executed 13 tests, with 0 failures (0 unexpected) in 0.007 (0.007) seconds
+Test Suite 'TimesheetTests' started at 2026-12-12 05:37:32.417
+Test Case 'TimesheetTests.testAdjacentShiftsValid' started at 2026-12-12 05:37:32.417
+Test Case 'TimesheetTests.testAdjacentShiftsValid' passed (0.0 seconds)
+Test Case 'TimesheetTests.testBreakNegativeRejected' started at 2026-12-12 05:37:32.417
+Test Case 'TimesheetTests.testBreakNegativeRejected' passed (0.1 seconds)
+Test Case 'TimesheetTests.testBreakTooLargeRejected' started at 2026-12-12 05:37:32.517
+Test Case 'TimesheetTests.testBreakTooLargeRejected' passed (0.0 seconds)
+Test Case 'TimesheetTests.testCorruptJSONCannotImport' started at 2026-12-12 05:37:32.518
+Test Case 'TimesheetTests.testCorruptJSONCannotImport' passed (0.0 seconds)
+Test Case 'TimesheetTests.testDuplicateIDRejected' started at 2026-12-12 05:37:32.518
+Test Case 'TimesheetTests.testDuplicateIDRejected' passed (0.0 seconds)
+Test Case 'TimesheetTests.testEmptyDocumentIsValid' started at 2026-12-12 05:37:32.518
+Test Case 'TimesheetTests.testEmptyDocumentIsValid' passed (0.0 seconds)
+Test Case 'TimesheetTests.testEmptyWeekAfterDeletion' started at 2026-12-12 05:37:32.518
+Test Case 'TimesheetTests.testEmptyWeekAfterDeletion' passed (0.0 seconds)
+Test Case 'TimesheetTests.testGreaterThan24HoursRejected' started at 2026-12-12 05:37:32.518
+Test Case 'TimesheetTests.testGreaterThan24HoursRejected' passed (0.0 seconds)
+Test Case 'TimesheetTests.testInvalidLegacyWebBreakRejected' started at 2026-12-12 05:37:32.519
+Test Case 'TimesheetTests.testInvalidLegacyWebBreakRejected' passed (0.0 seconds)
+Test Case 'TimesheetTests.testInvalidLegacyWebDateRejected' started at 2026-12-12 05:37:32.519
+Test Case 'TimesheetTests.testInvalidLegacyWebDateRejected' passed (0.0 seconds)
+Test Case 'TimesheetTests.testJSONRoundTrip' started at 2026-12-12 05:37:32.519
+Test Case 'TimesheetTests.testJSONRoundTrip' passed (0.0 seconds)
+Test Case 'TimesheetTests.testLegacyWebBackupImportsSplitShifts' started at 2026-12-12 05:37:32.519
+Test Case 'TimesheetTests.testLegacyWebBackupImportsSplitShifts' passed (0.0 seconds)
+Test Case 'TimesheetTests.testLegacyWebBackupOvernight' started at 2026-12-12 05:37:32.520
+Test Case 'TimesheetTests.testLegacyWebBackupOvernight' passed (0.0 seconds)
+Test Case 'TimesheetTests.testMondayWorkweek' started at 2026-12-12 05:37:32.520
+Test Case 'TimesheetTests.testMondayWorkweek' passed (0.0 seconds)
+Test Case 'TimesheetTests.testNegativeLengthRejected' started at 2026-12-12 05:37:32.520
+Test Case 'TimesheetTests.testNegativeLengthRejected' passed (0.0 seconds)
+Test Case 'TimesheetTests.testOverlapRejected' started at 2026-12-12 05:37:32.520
+Test Case 'TimesheetTests.testOverlapRejected' passed (0.1 seconds)
+Test Case 'TimesheetTests.testOvernightAttributedToStartDate' started at 2026-12-12 05:37:32.620
+Test Case 'TimesheetTests.testOvernightAttributedToStartDate' passed (0.0 seconds)
+Test Case 'TimesheetTests.testOvernightOverlapRejected' started at 2026-12-12 05:37:32.621
+Test Case 'TimesheetTests.testOvernightOverlapRejected' passed (0.0 seconds)
+Test Case 'TimesheetTests.testOvertimeCalculation' started at 2026-12-12 05:37:32.621
+Test Case 'TimesheetTests.testOvertimeCalculation' passed (0.0 seconds)
+Test Case 'TimesheetTests.testRatesAndRounding' started at 2026-12-12 05:37:32.621
+Test Case 'TimesheetTests.testRatesAndRounding' passed (0.0 seconds)
+Test Case 'TimesheetTests.testReceivedPaymentsDoNotReduceHours' started at 2026-12-12 05:37:32.621
+Test Case 'TimesheetTests.testReceivedPaymentsDoNotReduceHours' passed (0.0 seconds)
+Test Case 'TimesheetTests.testSplitShiftsSixHoursAndNinetyDollars' started at 2026-12-12 05:37:32.622
+Test Case 'TimesheetTests.testSplitShiftsSixHoursAndNinetyDollars' passed (0.0 seconds)
+Test Case 'TimesheetTests.testSpringForwardUsesElapsedHours' started at 2026-12-12 05:37:32.622
+Test Case 'TimesheetTests.testSpringForwardUsesElapsedHours' passed (0.0 seconds)
+Test Case 'TimesheetTests.testUnpaidBreak' started at 2026-12-12 05:37:32.622
+Test Case 'TimesheetTests.testUnpaidBreak' passed (0.0 seconds)
+Test Case 'TimesheetTests.testUnsupportedSchemaCannotImport' started at 2026-12-12 05:37:32.622
+Test Case 'TimesheetTests.testUnsupportedSchemaCannotImport' passed (0.0 seconds)
+Test Case 'TimesheetTests.testZeroLengthRejected' started at 2026-12-12 05:37:32.622
+Test Case 'TimesheetTests.testZeroLengthRejected' passed (0.0 seconds)
+Test Suite 'TimesheetTests' passed at 2026-12-12 05:37:32.622
+	 Executed 26 tests, with 0 failures (0 unexpected) in 0.205 (0.205) seconds
+Test Suite 'debug.xctest' passed at 2026-12-12 05:37:32.623
+	 Executed 48 tests, with 0 failures (0 unexpected) in 0.341 (0.341) seconds
+Test Suite 'All tests' passed at 2026-12-12 05:37:32.623
+	 Executed 48 tests, with 0 failures (0 unexpected) in 0.341 (0.341) seconds
+◇ Test run started.
+↳ Testing Library Version: 6.2.1 (c9d57c83568b06d)
+↳ Target Platform: x86_64-unknown-linux-gnu
+✔ Test run with 0 tests in 0 suites passed after 0.001 seconds.
