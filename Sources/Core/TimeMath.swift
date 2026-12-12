@@ -79,8 +79,15 @@ public enum TimeMath {
         guard minutes(for: shift) > 0 else {
             throw TimesheetError.invalid("The unpaid breaks must leave at least one worked minute.")
         }
+        if let rate = shift.hourlyRate { try validateHourlyRate(rate.cents) }
         guard shift.notes.count <= 500 else {
             throw TimesheetError.invalid("Shift notes must be 500 characters or fewer.")
+        }
+    }
+
+    static func validateHourlyRate(_ cents: Int) throws {
+        guard (0...1_000_000).contains(cents) else {
+            throw TimesheetError.invalid("Hourly rate must be between $0 and $10,000.")
         }
     }
 
@@ -93,9 +100,7 @@ public enum TimeMath {
         guard !name.isEmpty, name.count <= 80 else {
             throw TimesheetError.invalid("Job name must be between 1 and 80 characters.")
         }
-        guard (0...1_000_000).contains(settings.hourlyRateCents) else {
-            throw TimesheetError.invalid("Hourly rate must be between $0 and $10,000.")
-        }
+        try validateHourlyRate(settings.hourlyRateCents)
         if let anchor = settings.payPeriodAnchor {
             guard anchor >= firstSupportedInstant, anchor < lastSupportedInstant else {
                 throw TimesheetError.invalid("Choose a pay-period starting date from 2000 through 2100.")
@@ -196,10 +201,9 @@ public enum TimeMath {
         return dayBoundary(-difference, from: day, calendar: calendar)
     }
 
-    public static func weekTotals(_ document: TimesheetDocument, containing date: Date,
-                                  calendar: Calendar = .current) -> WeekTotals {
-        let calendar = calendar.ledgerCalendar
-        let report = report(document, period: .week, containing: date, calendar: calendar)
+    public static func weekTotals(_ document: TimesheetDocument, containing date: Date) -> WeekTotals {
+        let calendar = document.calendar
+        let report = report(document, period: .week, containing: date)
         let grouped = Dictionary(grouping: report.slices, by: \.day)
         let payments = Dictionary(grouping: report.transactions.filter { $0.category == .paymentReceived },
                                   by: \.day)
@@ -319,6 +323,7 @@ public struct FinancialTotals: Equatable {
 }
 
 public struct PeriodTotals: Equatable {
+    public let period: ReportPeriod
     public let range: DateInterval
     public let rows: [ReportShift]
     public let dailyNotes: [DailyNote]
@@ -331,6 +336,7 @@ public struct PeriodTotals: Equatable {
     public var regularMinutes: Int { workedMinutes - overtimeMinutes }
     public var pendingBreakMinutes: Int { rows.reduce(0) { $0 + $1.pendingBreakMinutes } }
     public var hasUnresolvedOvertime: Bool { rows.contains(where: \.hasUnresolvedOvertime) }
+    public var usesLegacyRates: Bool { rows.contains { $0.shift.hourlyRate?.source == .legacyEstimate } }
     public var earnedCents: Int { financial.wagesEarnedCents }
     public var receivedCents: Int { financial.paymentsReceivedCents }
     public var outstandingCents: Int { financial.outstandingCents }
@@ -339,8 +345,8 @@ public struct PeriodTotals: Equatable {
 extension TimeMath {
     private static let overtimeThreshold = 2_400
 
-    static func payNumerator(for row: ReportShift, rate: Int) -> Int64 {
-        (Int64(row.regularMinutes) * 2 + Int64(row.overtimeMinutes) * 3) * Int64(rate)
+    static func payNumerator(for row: ReportShift) -> Int64 {
+        (Int64(row.regularMinutes) * 2 + Int64(row.overtimeMinutes) * 3) * Int64(row.shift.hourlyRate!.cents)
     }
 
     static func roundedPay(_ numerator: Int64) -> Int {
@@ -348,8 +354,8 @@ extension TimeMath {
     }
 
     public static func report(_ document: TimesheetDocument, period: ReportPeriod,
-                              containing date: Date, calendar: Calendar = .current) -> PeriodTotals {
-        let calendar = calendar.ledgerCalendar
+                              containing date: Date) -> PeriodTotals {
+        let calendar = document.calendar
         let settings = document.settings
         let range = period.range(containing: date, settings: settings, calendar: calendar)
         func week(for date: Date) -> Date {
@@ -433,8 +439,8 @@ extension TimeMath {
         let transactions = document.transactions.filter { includesDay($0.day) }.sorted {
             $0.day == $1.day ? $0.id.uuidString < $1.id.uuidString : $0.day < $1.day
         }
-        let numerator = rows.reduce(Int64(0)) { $0 + payNumerator(for: $1, rate: settings.hourlyRateCents) }
+        let numerator = rows.reduce(Int64(0)) { $0 + payNumerator(for: $1) }
         let financial = FinancialTotals(wagesEarnedCents: roundedPay(numerator), transactions: transactions)
-        return PeriodTotals(range: range, rows: rows, dailyNotes: notes, transactions: transactions, financial: financial)
+        return PeriodTotals(period: period, range: range, rows: rows, dailyNotes: notes, transactions: transactions, financial: financial)
     }
 }

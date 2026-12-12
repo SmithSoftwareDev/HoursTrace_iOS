@@ -3,9 +3,8 @@ import Foundation
 extension TimeMath {
     /// Complete export when used with an all-records report. Each Shift row is a
     /// report allocation; the shift ID and original bounds identify the source record.
-    public static func csvReport(_ document: TimesheetDocument, report: PeriodTotals,
-                                 calendar: Calendar = .current) -> Data {
-        let calendar = calendar.ledgerCalendar
+    public static func csvReport(_ document: TimesheetDocument, report: PeriodTotals) -> Data {
+        let calendar = document.calendar
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.calendar = calendar
@@ -25,13 +24,14 @@ extension TimeMath {
             return "'" + value
         }
 
-        let rate = document.settings.hourlyRateCents
         let job = safeText(document.settings.jobName)
         var lines = [CSVColumn.allCases.map(\.rawValue).joined(separator: ",")]
         func addRow(_ type: String, _ fields: [CSVColumn: String]) {
             var cells = Array(repeating: "", count: CSVColumn.allCases.count)
             cells[CSVColumn.type.index] = type
             cells[CSVColumn.job.index] = job
+            cells[CSVColumn.timeZone.index] = document.ledgerTimeZone.identifier
+            cells[CSVColumn.timeZoneSource.index] = document.ledgerTimeZone.source.rawValue
             for (column, value) in fields { cells[column.index] = value }
             let escaped = cells.map { value -> String in
                 guard value.utf8.contains(where: { [10, 13, 34, 44].contains($0) }) ||
@@ -46,7 +46,8 @@ extension TimeMath {
         var exportedBreaks = Set<UUID>()
         for row in report.rows {
             let shift = row.shift
-            cumulative += payNumerator(for: row, rate: rate)
+            let rate = shift.hourlyRate!
+            cumulative += payNumerator(for: row)
             let amount = roundedPay(cumulative) - allocated
             allocated += amount
             let first = row.slices[0]
@@ -59,7 +60,7 @@ extension TimeMath {
                 .breakMinutes: String(row.unpaidBreakMinutes), .legacyBreak: String(shift.legacyBreakMinutes),
                 .pendingBreak: String(row.pendingBreakMinutes), .worked: String(row.workedMinutes),
                 .regular: String(row.regularMinutes), .overtime: String(row.overtimeMinutes),
-                .rate: money(rate), .wages: money(amount), .balance: money(amount),
+                .rate: money(rate.cents), .rateSource: rate.source.rawValue, .wages: money(amount), .balance: money(amount),
                 .overtimePending: row.hasUnresolvedOvertime ? "Yes" : "", .notes: safeText(shift.notes)
             ])
 
@@ -95,16 +96,20 @@ extension TimeMath {
             }
             addRow("Transaction", fields)
         }
+        let rates = Set(report.rows.map { $0.shift.hourlyRate!.cents })
+        let commonRate = rates.count == 1 ? rates.first.map(money) ?? "" : ""
         addRow("Total", [
             .portionStart: formatter.string(from: report.range.start), .portionEnd: formatter.string(from: report.range.end),
             .breakMinutes: String(report.rows.reduce(0) { $0 + $1.unpaidBreakMinutes }),
             .pendingBreak: String(report.pendingBreakMinutes), .worked: String(report.workedMinutes),
-            .regular: String(report.regularMinutes), .overtime: String(report.overtimeMinutes), .rate: money(rate),
+            .regular: String(report.regularMinutes), .overtime: String(report.overtimeMinutes), .rate: commonRate,
             .wages: money(report.earnedCents), .received: money(report.receivedCents),
             .compensation: money(report.financial.additionalCompensationCents),
             .reimbursable: money(report.financial.reimbursableExpensesCents),
             .nonReimbursable: money(report.financial.nonReimbursableExpensesCents), .balance: money(report.outstandingCents),
-            .overtimePending: report.hasUnresolvedOvertime ? "Yes" : ""
+            .overtimePending: report.hasUnresolvedOvertime ? "Yes" : "",
+            .balanceScope: report.period == .all ? "All records" : "Period only",
+            .rounding: "Wages rounded once for this report"
         ])
         return Data((lines.joined(separator: "\r\n") + "\r\n").utf8)
     }
@@ -120,6 +125,8 @@ private enum CSVColumn: String, CaseIterable, Hashable {
     case reimbursable = "Reimbursable expenses USD", nonReimbursable = "Non-reimbursable expenses USD"
     case balance = "Balance USD", overtimePending = "Overtime pending", category = "Transaction category"
     case description = "Description", notes = "Notes"
+    case rateSource = "Rate source", timeZone = "Ledger time zone", timeZoneSource = "Ledger time zone source"
+    case balanceScope = "Balance scope", rounding = "Rounding"
 
     private static let indices = Dictionary(uniqueKeysWithValues: allCases.enumerated().map { ($0.element, $0.offset) })
     var index: Int { Self.indices[self]! }

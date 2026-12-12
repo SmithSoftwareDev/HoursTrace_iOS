@@ -27,14 +27,14 @@ final class TimesheetTests: XCTestCase {
                       transactions: [FinancialTransaction] = []) -> TimesheetDocument {
         TimesheetDocument(settings: JobSettings(jobName: "Office", hourlyRateCents: rate,
                                                 weekStartsMonday: monday,
-                                                overtimeAfter40Hours: overtime), shifts: shifts, transactions: transactions)
+                                                overtimeAfter40Hours: overtime), shifts: shifts, transactions: transactions, timeZone: chicago.timeZone)
     }
     func testEmptyDocumentIsValid() throws { try TimeMath.validate(TimesheetDocument()) }
     func testSplitShiftsSixHoursAndNinetyDollars() throws {
         let doc = data([shift(date(2026, 11, 9, 9), date(2026, 11, 9, 12)),
                         shift(date(2026, 11, 9, 14), date(2026, 11, 9, 17))])
         try TimeMath.validate(doc)
-        let total = TimeMath.weekTotals(doc, containing: date(2026, 11, 9, 9), calendar: chicago)
+        let total = TimeMath.weekTotals(doc, containing: date(2026, 11, 9, 9))
         XCTAssertEqual(total.workedMinutes, 360)
         XCTAssertEqual(total.earnedCents, 9000)
         XCTAssertEqual(total.sessionCount, 2)
@@ -50,9 +50,9 @@ final class TimesheetTests: XCTestCase {
         let doc = data([x])
         try TimeMath.validate(doc)
         XCTAssertEqual(TimeMath.minutes(for: x), 240)
-        let prev = TimeMath.weekTotals(doc, containing: date(2026, 11, 7, 12), calendar: chicago)
+        let prev = TimeMath.weekTotals(doc, containing: date(2026, 11, 7, 12))
         XCTAssertEqual(prev.workedMinutes, 120)
-        let next = TimeMath.weekTotals(doc, containing: date(2026, 11, 8, 12), calendar: chicago)
+        let next = TimeMath.weekTotals(doc, containing: date(2026, 11, 8, 12))
         XCTAssertEqual(next.workedMinutes, 120)
         XCTAssertEqual(prev.days.last?.shifts.first?.id, next.days.first?.shifts.first?.id)
     }
@@ -103,7 +103,7 @@ final class TimesheetTests: XCTestCase {
         }
         let doc = data(entries, rate: 1200, overtime: true)
         try TimeMath.validate(doc)
-        let sum = TimeMath.weekTotals(doc, containing: date(2026,11,8,12), calendar: chicago)
+        let sum = TimeMath.weekTotals(doc, containing: date(2026,11,8,12))
         XCTAssertEqual(sum.workedMinutes, 2880)
         XCTAssertEqual(sum.overtimeMinutes, 480)
         XCTAssertEqual(sum.earnedCents, 62400)
@@ -112,7 +112,7 @@ final class TimesheetTests: XCTestCase {
         let payment = FinancialTransaction(day: LedgerDay(containing: date(9), calendar: chicago),
                                            category: .paymentReceived, description: "Partial payment", amountCents: 2500)
         let doc = data([shift(date(9), date(12))], transactions: [payment])
-        let total = TimeMath.weekTotals(doc, containing: date(9), calendar: chicago)
+        let total = TimeMath.weekTotals(doc, containing: date(9))
         XCTAssertEqual(total.workedMinutes, 180)
         XCTAssertEqual(total.earnedCents, 4500)
         XCTAssertEqual(total.receivedCents, 2500)
@@ -120,7 +120,7 @@ final class TimesheetTests: XCTestCase {
     }
     func testRatesAndRounding() {
         let doc = data([shift(date(9),date(9,1))], rate: 1551)
-        let total = TimeMath.weekTotals(doc, containing: date(9), calendar: chicago)
+        let total = TimeMath.weekTotals(doc, containing: date(9))
         XCTAssertEqual(total.earnedCents, 26)
     }
     func testSpringForwardUsesElapsedHours() {
@@ -152,7 +152,7 @@ final class TimesheetTests: XCTestCase {
         let doc = try JSONCodec.decode(Data(json.utf8),calendar:chicago)
         XCTAssertTrue(doc.settings.weekStartsMonday)
         XCTAssertEqual(doc.shifts.count,2)
-        XCTAssertEqual(TimeMath.weekTotals(doc,containing:date(9),calendar:chicago).workedMinutes,360)
+        XCTAssertEqual(TimeMath.weekTotals(doc,containing:date(9)).workedMinutes,360)
     }
     func testLegacyWebBackupOvernight() throws {
         let json = """
@@ -178,7 +178,7 @@ final class TimesheetTests: XCTestCase {
     }
     func testEmptyWeekAfterDeletion() {
         let doc = data([])
-        XCTAssertEqual(TimeMath.weekTotals(doc, containing:date(9),calendar:chicago).workedMinutes,0)
+        XCTAssertEqual(TimeMath.weekTotals(doc, containing:date(9)).workedMinutes,0)
     }
 }
 
@@ -254,9 +254,9 @@ final class AdditionalIntegrityTests: XCTestCase {
             let start=first.addingTimeInterval(Double(index)*4*3600)
             return Shift(start:start,end:start.addingTimeInterval(3600))
         }
-        let doc=TimesheetDocument(settings:JobSettings(hourlyRateCents:1500),shifts:shifts)
+        let doc=TimesheetDocument(settings:JobSettings(hourlyRateCents:1500),shifts:shifts,timeZone:cal.timeZone)
         try TimeMath.validate(doc)
-        let week=TimeMath.weekTotals(doc,containing:first,calendar:cal)
+        let week=TimeMath.weekTotals(doc,containing:first)
         let end=cal.date(byAdding:.day,value:7,to:TimeMath.weekStart(containing:first,monday:false,calendar:cal))!
         let begin=TimeMath.weekStart(containing:first,monday:false,calendar:cal)
         let expected=shifts.filter { $0.start >= begin && $0.start < end }.count
@@ -267,14 +267,14 @@ final class AdditionalIntegrityTests: XCTestCase {
         let cal=utc
         let start=cal.date(from:DateComponents(year:2026,month:11,day:9,hour:9))!
         var shift=Shift(start:start,end:start.addingTimeInterval(3*3600))
-        var doc=TimesheetDocument(settings:JobSettings(hourlyRateCents:1500),shifts:[shift])
-        XCTAssertEqual(TimeMath.weekTotals(doc,containing:start,calendar:cal).workedMinutes,180)
+        var doc=TimesheetDocument(settings:JobSettings(hourlyRateCents:1500),shifts:[shift],timeZone:cal.timeZone)
+        XCTAssertEqual(TimeMath.weekTotals(doc,containing:start).workedMinutes,180)
         shift.end=start.addingTimeInterval(5*3600)
-        doc.shifts[0]=shift
+        doc.upsert(shift)
         try TimeMath.validate(doc)
-        XCTAssertEqual(TimeMath.weekTotals(doc,containing:start,calendar:cal).workedMinutes,300)
-        doc.shifts.removeAll()
-        XCTAssertEqual(TimeMath.weekTotals(doc,containing:start,calendar:cal).workedMinutes,0)
+        XCTAssertEqual(TimeMath.weekTotals(doc,containing:start).workedMinutes,300)
+        try doc.deleteShift(id: shift.id)
+        XCTAssertEqual(TimeMath.weekTotals(doc,containing:start).workedMinutes,0)
     }
     func testLegacySpringForwardImpossibleTimeRejected() {
         var calendar=Calendar(identifier:.gregorian)
@@ -311,10 +311,10 @@ final class PeriodReportTests: XCTestCase {
                           transactions: [FinancialTransaction] = []) -> TimesheetDocument {
         TimesheetDocument(settings: JobSettings(jobName: "Office", hourlyRateCents: rate, weekStartsMonday: true,
                                                overtimeAfter40Hours: overtime, payPeriodAnchor: anchor),
-                          shifts: shifts, transactions: transactions)
+                          shifts: shifts, transactions: transactions, timeZone: calendar.timeZone)
     }
     private func report(_ doc: TimesheetDocument, _ kind: ReportPeriod, _ date: Date) -> PeriodTotals {
-        TimeMath.report(doc, period: kind, containing: date, calendar: calendar)
+        TimeMath.report(doc, period: kind, containing: date)
     }
     func testDayIncludesEverySplitShift() throws {
         let payment = FinancialTransaction(day: LedgerDay(containing: d(2026,11,9), calendar: calendar),
@@ -388,7 +388,7 @@ final class PeriodReportTests: XCTestCase {
     func testWeeklyReportMatchesExistingEngineAndRoundsOnce() {
         let doc = document([session(d(2026,11,9,9),1),session(d(2026,11,9,14),1)],rate:1545)
         let r = report(doc,.week,d(2026,11,9))
-        let previous = TimeMath.weekTotals(doc,containing:d(2026,11,9),calendar:calendar)
+        let previous = TimeMath.weekTotals(doc,containing:d(2026,11,9))
         XCTAssertEqual(r.earnedCents,52)
         XCTAssertEqual(r.earnedCents,previous.earnedCents)
         XCTAssertEqual(r.workedMinutes,previous.workedMinutes)
@@ -403,7 +403,7 @@ final class PeriodReportTests: XCTestCase {
         var doc = document([session(d(2026,11,9,9),180,notes:"=1+1"),session(d(2026,11,9,14),180,notes:"quote, \"and\" newline\ntext")])
         doc.settings.jobName = "@unsafe"
         let r = report(doc,.week,d(2026,11,9))
-        let csv = String(decoding:TimeMath.csvReport(doc,report:r,calendar:calendar),as:UTF8.self)
+        let csv = String(decoding:TimeMath.csvReport(doc,report:r),as:UTF8.self)
         XCTAssertTrue(csv.contains("\"'@unsafe\""))
         XCTAssertTrue(csv.contains("\"'=1+1\""))
         XCTAssertTrue(csv.contains("\"quote, \"\"and\"\" newline\ntext\""))
@@ -412,14 +412,14 @@ final class PeriodReportTests: XCTestCase {
     func testCSVRoundingAllocationReconcilesToReportTotal() {
         let doc = document([session(d(2026,11,9,9),1),session(d(2026,11,9,14),1)],rate:1500)
         let r = report(doc,.week,d(2026,11,9))
-        let csv = String(decoding:TimeMath.csvReport(doc,report:r,calendar:calendar),as:UTF8.self)
+        let csv = String(decoding:TimeMath.csvReport(doc,report:r),as:UTF8.self)
         let rows = csv.components(separatedBy: "\r\n").filter { $0.hasPrefix("Shift,") || $0.hasPrefix("Total,") }
         XCTAssertEqual(rows.count,3)
         XCTAssertTrue(rows[0].contains(",1,1,0,15.00,0.25,,,,,0.25,"))
         XCTAssertTrue(rows[2].contains(",2,2,0,15.00,0.50,0.00,0.00,0.00,0.00,0.50,"))
         let fractional = document([session(d(2026,11,9,9),1),session(d(2026,11,9,14),1)],rate:1530)
         let rr = report(fractional,.week,d(2026,11,9))
-        let output = String(decoding:TimeMath.csvReport(fractional,report:rr,calendar:calendar),as:UTF8.self)
+        let output = String(decoding:TimeMath.csvReport(fractional,report:rr),as:UTF8.self)
         let records = output.components(separatedBy: "\r\n").filter { $0.hasPrefix("Shift,") || $0.hasPrefix("Total,") }
         XCTAssertTrue(records[0].contains(",15.30,0.26,,,,,0.26,"))
         XCTAssertTrue(records[1].contains(",15.30,0.25,,,,,0.25,"))

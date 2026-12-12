@@ -1,7 +1,8 @@
 import Foundation
 
 public enum JSONCodec {
-    private static let maximumBytes = 64_000_000
+    // Allow room for saved rates when upgrading a previously full 64 MB file.
+    private static let maximumBytes = 72_000_000
 
     public static func encode(_ document: TimesheetDocument) throws -> Data {
         try TimeMath.validate(document)
@@ -9,11 +10,19 @@ public enum JSONCodec {
         // Foundation's reference-date seconds preserve subsecond instants on round trip.
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(document)
-        try validateSize(data)
-        return data
+        guard data.count > maximumBytes else { return data }
+        // Imported files may have been packed without indentation.
+        encoder.outputFormatting = [.sortedKeys]
+        let compact = try encoder.encode(document)
+        try validateSize(compact)
+        return compact
     }
 
     public static func decode(_ data: Data, calendar: Calendar = .current) throws -> TimesheetDocument {
+        try decodeForStorage(data, calendar: calendar).document
+    }
+
+    static func decodeForStorage(_ data: Data, calendar: Calendar) throws -> (document: TimesheetDocument, upgraded: Bool) {
         try validateSize(data)
         let decoder = JSONDecoder()
         let format = try decoder.decode(BackupFormat.self, from: data)
@@ -22,6 +31,11 @@ public enum JSONCodec {
         switch format.schemaVersion {
         case TimesheetDocument.currentSchemaVersion:
             document = try decoder.decode(TimesheetDocument.self, from: data)
+        case 2:
+            let legacy = try decoder.decode(NativeV2.self, from: data)
+            document = TimesheetDocument(settings: legacy.settings, shifts: legacy.shifts,
+                                         dailyNotes: legacy.dailyNotes, transactions: legacy.transactions,
+                                         ledgerTimeZone: .capture(calendar.timeZone, source: .legacyInferred))
         case 1:
             decoder.dateDecodingStrategy = .custom { decoder in
                 let text = try decoder.singleValueContainer().decode(String.self)
@@ -51,7 +65,7 @@ public enum JSONCodec {
             throw TimesheetError.incompatibleBackup
         }
         try TimeMath.validate(document)
-        return document
+        return (document, format.schemaVersion != TimesheetDocument.currentSchemaVersion)
     }
 
     // JSONDecoder collapses duplicate keys and can round fractional JSON numbers
@@ -62,14 +76,16 @@ public enum JSONCodec {
             "dailyNotes", "transactions", "unpaidBreaks", "legacyBreakMinutes", "amountCents", "legacyShiftID"
         ]
         let webFields: Set<String> = ["entries", "breakMinutes", "formatVersion", "weekStartsOn", "overtimeAfterMinutes"]
+        let stableHistoryFields: Set<String> = ["ledgerTimeZone", "hourlyRate"]
         let incompatible: Set<String>
         switch schema {
-        case nil: incompatible = nativeFields.union(currentFields)
-        case 1: incompatible = webFields.union(currentFields)
+        case nil: incompatible = nativeFields.union(currentFields).union(stableHistoryFields)
+        case 1: incompatible = webFields.union(currentFields).union(stableHistoryFields)
+        case 2: incompatible = webFields.union(stableHistoryFields)
         default: incompatible = webFields
         }
         let integerFields: Set<String> = [
-            "hourlyRateCents", "amountCents", "receivedCents", "legacyBreakMinutes", "unpaidBreakMinutes",
+            "hourlyRateCents", "cents", "amountCents", "receivedCents", "legacyBreakMinutes", "unpaidBreakMinutes",
             "breakMinutes", "schemaVersion", "formatVersion", "version", "weekStartsOn", "overtimeAfterMinutes"
         ]
         try data.withUnsafeBytes { buffer in
@@ -128,11 +144,13 @@ public enum JSONCodec {
 
     private static func validateSize(_ data: Data) throws {
         guard data.count <= maximumBytes else {
-            throw TimesheetError.invalid("The timesheet exceeds the supported 64 MB file size.")
+            throw TimesheetError.invalid("The timesheet exceeds the supported 72 MB file size.")
         }
     }
 
     private static func migrate(_ legacy: NativeV1, calendar: Calendar) throws -> TimesheetDocument {
+        let zone = LedgerTimeZone.capture(calendar.timeZone, source: .legacyInferred)
+        let migrationCalendar = zone.calendar
         var shifts: [Shift] = []
         var transactions: [FinancialTransaction] = []
         for entry in legacy.shifts {
@@ -143,16 +161,16 @@ public enum JSONCodec {
                                 legacyBreakMinutes: entry.unpaidBreakMinutes))
             if entry.receivedCents > 0 {
                 transactions.append(FinancialTransaction(
-                    id: entry.id, day: LedgerDay(containing: entry.start, calendar: calendar),
+                    id: entry.id, day: LedgerDay(containing: entry.start, calendar: migrationCalendar),
                     category: .paymentReceived, description: "Imported shift advance",
                     amountCents: entry.receivedCents, legacyShiftID: entry.id
                 ))
             }
         }
-        return TimesheetDocument(settings: legacy.settings, shifts: shifts, transactions: transactions)
+        return TimesheetDocument(settings: legacy.settings, shifts: shifts, transactions: transactions, ledgerTimeZone: zone)
     }
 
-    private static func migrate(_ web: WebData, calendar: Calendar) throws -> TimesheetDocument {
+    private static func migrate(_ web: WebData, calendar input: Calendar) throws -> TimesheetDocument {
         guard web.version == 1, [0, 1].contains(web.settings.weekStartsOn),
               [0, 2400].contains(web.settings.overtimeAfterMinutes) else {
             throw TimesheetError.incompatibleBackup
@@ -160,6 +178,8 @@ public enum JSONCodec {
         let settings = JobSettings(jobName: web.settings.jobName, hourlyRateCents: web.settings.hourlyRateCents,
                                    weekStartsMonday: web.settings.weekStartsOn == 1,
                                    overtimeAfter40Hours: web.settings.overtimeAfterMinutes == 2400)
+        let zone = LedgerTimeZone.capture(input.timeZone, source: .legacyInferred)
+        let calendar = zone.calendar
         var seen = Set<String>()
         let shifts = try web.entries.enumerated().map { index, entry in
             guard seen.insert(entry.id).inserted else {
@@ -177,7 +197,7 @@ public enum JSONCodec {
             let id = UUID(uuidString: String(format: "b10c0000-0000-4000-8000-%012llx", Int64(index)))!
             return Shift(id: id, start: start, end: end, notes: entry.notes, legacyBreakMinutes: entry.breakMinutes)
         }
-        return TimesheetDocument(settings: settings, shifts: shifts)
+        return TimesheetDocument(settings: settings, shifts: shifts, ledgerTimeZone: zone)
     }
 
     private static func webDate(on day: Date, clock: String, calendar: Calendar) throws -> Date {
@@ -214,6 +234,13 @@ private struct BackupFormat: Decodable {
         formatVersion = try values.decodeIfPresent(Int.self, forKey: .formatVersion)
         version = try values.decodeIfPresent(Int.self, forKey: .version)
     }
+}
+
+private struct NativeV2: Decodable {
+    let settings: JobSettings
+    let shifts: [Shift]
+    let dailyNotes: [DailyNote]
+    let transactions: [FinancialTransaction]
 }
 
 private struct NativeV1: Decodable {

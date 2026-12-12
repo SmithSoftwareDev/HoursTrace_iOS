@@ -27,29 +27,46 @@ public enum DiskStore {
             FileManager.default.fileExists(atPath: stagedSnapshot(in: directory).path)
     }
 
-    public static func bootstrap(in directory: URL) throws -> (document: TimesheetDocument, bytes: Data) {
+    public static func bootstrap(in directory: URL, calendar: Calendar = .current) throws -> (document: TimesheetDocument, bytes: Data) {
         writeLock.lock()
         defer { writeLock.unlock() }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try finishSnapshot(in: directory)
         let url = workingFile(in: directory)
         if let bytes = try readIfPresent(url) {
-            return (try JSONCodec.decode(bytes), bytes)
+            return try loadWorking(bytes, at: url, calendar: calendar)
         }
         // A missing primary with an existing snapshot requires explicit recovery.
         guard try readIfPresent(previousFile(in: directory)) == nil,
               try readIfPresent(stagedSnapshot(in: directory)) == nil else {
             throw TimesheetError.invalid("The working file is missing. Recover the previous local version or restore a backup.")
         }
-        let initial = TimesheetDocument()
+        let initial = TimesheetDocument(timeZone: calendar.timeZone)
         let bytes = try JSONCodec.encode(initial)
         try bytes.write(to: url, options: .atomic)
         return (initial, bytes)
     }
 
-    public static func load(in directory: URL) throws -> (document: TimesheetDocument, bytes: Data) {
-        let bytes = try Data(contentsOf: workingFile(in: directory))
-        return (try JSONCodec.decode(bytes), bytes)
+    public static func load(in directory: URL, calendar: Calendar = .current) throws -> (document: TimesheetDocument, bytes: Data) {
+        writeLock.lock()
+        defer { writeLock.unlock() }
+        try finishSnapshot(in: directory)
+        let url = workingFile(in: directory)
+        return try loadWorking(Data(contentsOf: url), at: url, calendar: calendar)
+    }
+
+    private static func loadWorking(_ bytes: Data, at url: URL, calendar: Calendar) throws
+        -> (document: TimesheetDocument, bytes: Data) {
+        let (document, upgraded) = try JSONCodec.decodeForStorage(bytes, calendar: calendar)
+        guard upgraded else { return (document, bytes) }
+        // Pin migration assumptions at first open. Leave existing recovery files
+        // in place and write no changes if the old file cannot be fully migrated.
+        let next = try JSONCodec.encode(document)
+        guard try Data(contentsOf: url) == bytes else {
+            throw TimesheetError.invalid("The working file changed while upgrading. Reopen it before saving.")
+        }
+        try next.write(to: url, options: .atomic)
+        return (document, next)
     }
 
     @discardableResult
@@ -90,11 +107,11 @@ public enum DiskStore {
         return next
     }
 
-    public static func previousVersion(in directory: URL) throws -> TimesheetDocument {
+    public static func previousVersion(in directory: URL, calendar: Calendar = .current) throws -> TimesheetDocument {
         writeLock.lock()
         defer { writeLock.unlock() }
         try finishSnapshot(in: directory)
-        return try JSONCodec.decode(Data(contentsOf: previousFile(in: directory)))
+        return try JSONCodec.decode(Data(contentsOf: previousFile(in: directory)), calendar: calendar)
     }
 
     private static func finishSnapshot(in directory: URL) throws {

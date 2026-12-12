@@ -35,7 +35,10 @@ final class MigrationTests: XCTestCase {
 
     func testNativeV1PreservesShiftsSettingsAnnotationsAndEachAdvanceOnce() throws {
         let document = try JSONCodec.decode(nativeV1, calendar: chicago)
-        XCTAssertEqual(document.schemaVersion, 2)
+        XCTAssertEqual(document.schemaVersion, 3)
+        XCTAssertEqual(document.ledgerTimeZone.source, .legacyInferred)
+        XCTAssertEqual(document.shifts.compactMap(\.hourlyRate),
+                       Array(repeating: ShiftRate(cents: 1500, source: .legacyEstimate), count: 3))
         XCTAssertEqual(document.settings.jobName, "Fixture")
         XCTAssertNotNil(document.settings.payPeriodAnchor)
         XCTAssertEqual(document.shifts.map(\.id), [firstID, secondID, thirdID])
@@ -54,7 +57,7 @@ final class MigrationTests: XCTestCase {
         XCTAssertEqual(restored, document)
         XCTAssertEqual(try JSONCodec.decode(nativeV1, calendar: chicago), document)
         XCTAssertFalse(String(decoding: upgraded, as: UTF8.self).contains("\"receivedCents\""))
-        let report = TimeMath.report(restored, period: .all, containing: Date(), calendar: chicago)
+        let report = TimeMath.report(restored, period: .all, containing: Date())
         XCTAssertEqual(report.workedMinutes, 375)
         XCTAssertEqual(report.receivedCents, 4000)
         XCTAssertEqual(report.outstandingCents, 5375)
@@ -63,7 +66,7 @@ final class MigrationTests: XCTestCase {
     func testDeletingMigratedShiftDoesNotDeleteOrMovePayment() throws {
         var document = try JSONCodec.decode(nativeV1, calendar: chicago)
         let payments = document.transactions
-        document.shifts.removeAll { $0.id == secondID }
+        try document.deleteShift(id: secondID)
         XCTAssertEqual(document.transactions, payments)
         XCTAssertEqual(try JSONCodec.decode(JSONCodec.encode(document)).transactions, payments)
     }
@@ -98,22 +101,24 @@ final class MigrationTests: XCTestCase {
         XCTAssertEqual(try JSONCodec.decode(Data(valid.utf8), calendar: chicago).shifts.first.map(TimeMath.minutes), 270)
     }
 
-    func testFirstSuccessfulSaveUpgradesNativeV1AndRetainsExactPreviousBytes() throws {
+    func testFirstOpenUpgradesNativeV1AndKeepsPreviousRecoveryBytes() throws {
         let directory = tempDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try nativeV1.write(to: DiskStore.workingFile(in: directory), options: .atomic)
-        let loaded = try DiskStore.bootstrap(in: directory)
-        XCTAssertEqual(loaded.document.schemaVersion, 2)
-        XCTAssertEqual(loaded.bytes, nativeV1)
-        XCTAssertFalse(DiskStore.previousExists(in: directory))
+        try nativeV1.write(to: DiskStore.previousFile(in: directory), options: .atomic)
+
+        let loaded = try DiskStore.bootstrap(in: directory, calendar: chicago)
+        XCTAssertEqual(loaded.document.schemaVersion, 3)
+        XCTAssertEqual(try Data(contentsOf: DiskStore.previousFile(in: directory)), nativeV1)
+        XCTAssertEqual(try DiskStore.previousVersion(in: directory, calendar: chicago), loaded.document)
 
         var edited = loaded.document
         edited.settings.jobName = "Edited name"
         let bytes = try DiskStore.save(edited, in: directory, expectedBytes: loaded.bytes)
         XCTAssertEqual(try DiskStore.load(in: directory).document, edited)
         XCTAssertNotEqual(bytes, nativeV1)
-        XCTAssertEqual(try Data(contentsOf: DiskStore.previousFile(in: directory)), nativeV1)
+        XCTAssertEqual(try Data(contentsOf: DiskStore.previousFile(in: directory)), loaded.bytes)
         XCTAssertEqual(try DiskStore.previousVersion(in: directory), loaded.document)
     }
 

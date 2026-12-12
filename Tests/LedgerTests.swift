@@ -24,16 +24,22 @@ final class LedgerTests: XCTestCase {
         FinancialTransaction(day: day(date), category: category, description: description, amountCents: cents)
     }
 
-    private func report(_ document: TimesheetDocument, _ period: ReportPeriod, _ date: Date,
-                        in calendar: Calendar? = nil) -> PeriodTotals {
-        TimeMath.report(document, period: period, containing: date, calendar: calendar ?? self.calendar())
+    private func fixture(settings: JobSettings = JobSettings(), shifts: [Shift] = [],
+                         dailyNotes: [DailyNote] = [], transactions: [FinancialTransaction] = [],
+                         timeZone: TimeZone? = nil) -> TimesheetDocument {
+        TimesheetDocument(settings: settings, shifts: shifts, dailyNotes: dailyNotes,
+                          transactions: transactions, timeZone: timeZone ?? calendar().timeZone)
+    }
+
+    private func report(_ document: TimesheetDocument, _ period: ReportPeriod, _ date: Date) -> PeriodTotals {
+        TimeMath.report(document, period: period, containing: date)
     }
 
     func testFridayNightUsesOneShiftAcrossTwoDays() throws {
         let friday = date(2026, 11, 6, 22)
         let saturday = date(2026, 11, 7, 2)
         let shift = Shift(start: friday, end: saturday)
-        let document = TimesheetDocument(shifts: [shift])
+        let document = fixture(shifts: [shift])
         try TimeMath.validate(document)
 
         let first = report(document, .day, friday)
@@ -42,7 +48,7 @@ final class LedgerTests: XCTestCase {
         XCTAssertEqual(second.workedMinutes, 120)
         XCTAssertEqual(first.rows.first?.shift.id, shift.id)
         XCTAssertEqual(second.rows.first?.shift.id, shift.id)
-        let week = TimeMath.weekTotals(document, containing: friday, calendar: calendar())
+        let week = TimeMath.weekTotals(document, containing: friday)
         XCTAssertEqual(week.workedMinutes, 240)
         XCTAssertEqual(week.sessionCount, 1)
         XCTAssertEqual(week.days.suffix(2).map(\.workedMinutes), [120, 120])
@@ -57,7 +63,7 @@ final class LedgerTests: XCTestCase {
         let monday = date(2026, 11, 16, 2)
         let last = Shift(start: sunday, end: monday)
         let settings = JobSettings(hourlyRateCents: 1200, weekStartsMonday: true, overtimeAfter40Hours: true)
-        let document = TimesheetDocument(settings: settings, shifts: fiveDays + [last])
+        let document = fixture(settings: settings, shifts: fiveDays + [last])
         try TimeMath.validate(document)
 
         let previous = report(document, .day, sunday)
@@ -74,7 +80,7 @@ final class LedgerTests: XCTestCase {
         let newYear = date(2027, 1, 1)
         let prior = date(2026, 12, 31, 22)
         let overnight = Shift(start: date(2026, 12, 31, 23), end: date(2027, 1, 1, 1))
-        let document = TimesheetDocument(shifts: [
+        let document = fixture(shifts: [
             Shift(start: prior, end: overnight.start),
             overnight,
             Shift(start: overnight.end, end: date(2027, 1, 2))
@@ -91,7 +97,7 @@ final class LedgerTests: XCTestCase {
         let start = date(2026, 3, 7, 22)
         let end = date(2026, 3, 8, 4)
         let shift = Shift(start: start, end: end)
-        let document = TimesheetDocument(shifts: [shift])
+        let document = fixture(shifts: [shift])
         try TimeMath.validate(document)
 
         XCTAssertEqual(report(document, .day, start).workedMinutes, 120)
@@ -109,7 +115,7 @@ final class LedgerTests: XCTestCase {
 
         let item = WorkBreak(start: first, end: second)
         let shift = Shift(start: start, end: date(2026, 11, 1, 2, 30), unpaidBreaks: [item])
-        let document = TimesheetDocument(shifts: [shift])
+        let document = fixture(shifts: [shift])
         try TimeMath.validate(document)
         let result = report(document, .day, start)
         XCTAssertEqual(result.workedMinutes, 120)
@@ -120,11 +126,11 @@ final class LedgerTests: XCTestCase {
         let brazil = calendar("America/Sao_Paulo")
         let start = date(2018, 11, 3, 22, in: brazil)
         let end = date(2018, 11, 4, 3, in: brazil)
-        let document = TimesheetDocument(shifts: [Shift(start: start, end: end)])
+        let document = fixture(shifts: [Shift(start: start, end: end)], timeZone: brazil.timeZone)
         try TimeMath.validate(document)
 
-        let saturday = report(document, .week, start, in: brazil)
-        let sunday = report(document, .week, end, in: brazil)
+        let saturday = report(document, .week, start)
+        let sunday = report(document, .week, end)
         XCTAssertEqual(saturday.range.end, sunday.range.start)
         XCTAssertEqual(brazil.component(.hour, from: sunday.range.start), 1)
         XCTAssertEqual(saturday.workedMinutes, 120)
@@ -139,7 +145,7 @@ final class LedgerTests: XCTestCase {
             WorkBreak(start: date(2026, 11, 7, 1), end: date(2026, 11, 7, 1, 25))
         ]
         let shift = Shift(start: start, end: end, unpaidBreaks: breaks)
-        let document = TimesheetDocument(shifts: [shift])
+        let document = fixture(shifts: [shift])
         try TimeMath.validate(document)
         let first = report(document, .day, start)
         let second = report(document, .day, end)
@@ -176,7 +182,7 @@ final class LedgerTests: XCTestCase {
         let start = date(2026, 11, 6, 22)
         let end = date(2026, 11, 7, 2)
         let shift = Shift(start: start, end: end, legacyBreakMinutes: 30)
-        let document = TimesheetDocument(settings: JobSettings(hourlyRateCents: 1200), shifts: [shift])
+        let document = fixture(settings: JobSettings(hourlyRateCents: 1200), shifts: [shift])
         try TimeMath.validate(document)
 
         for date in [start, end] {
@@ -199,7 +205,7 @@ final class LedgerTests: XCTestCase {
         let earlier = (8...12).map { Shift(start: date(2026, 11, $0, 8), end: date(2026, 11, $0, 16)) }
         let shift = Shift(start: start, end: end, legacyBreakMinutes: 30)
         let settings = JobSettings(hourlyRateCents: 1200, overtimeAfter40Hours: true)
-        let document = TimesheetDocument(settings: settings, shifts: earlier + [shift])
+        let document = fixture(settings: settings, shifts: earlier + [shift])
         try TimeMath.validate(document)
 
         let week = report(document, .week, start)
@@ -217,7 +223,7 @@ final class LedgerTests: XCTestCase {
         let earlier = (1...5).map { Shift(start: date(2026, 11, $0, 8), end: date(2026, 11, $0, 16)) }
         let shift = Shift(start: start, end: end, legacyBreakMinutes: 30)
         let settings = JobSettings(hourlyRateCents: 1200, overtimeAfter40Hours: true)
-        let document = TimesheetDocument(settings: settings, shifts: earlier + [shift])
+        let document = fixture(settings: settings, shifts: earlier + [shift])
         try TimeMath.validate(document)
 
         let all = report(document, .all, start)
@@ -235,7 +241,7 @@ final class LedgerTests: XCTestCase {
         let confirmed = Shift(start: date(2026, 11, 7, 9), end: date(2026, 11, 7, 10))
         let ambiguous = Shift(start: date(2026, 11, 7, 22), end: date(2026, 11, 8, 2), legacyBreakMinutes: 30)
         let settings = JobSettings(hourlyRateCents: 1200, overtimeAfter40Hours: true)
-        let document = TimesheetDocument(settings: settings, shifts: earlier + [confirmed, ambiguous])
+        let document = fixture(settings: settings, shifts: earlier + [confirmed, ambiguous])
         try TimeMath.validate(document)
 
         let result = report(document, .all, confirmed.start)
@@ -249,7 +255,7 @@ final class LedgerTests: XCTestCase {
         let start = midnight.addingTimeInterval(-30.25)
         let end = midnight.addingTimeInterval(30.125)
         let shift = Shift(start: start, end: end)
-        let document = TimesheetDocument(shifts: [shift])
+        let document = fixture(shifts: [shift])
         XCTAssertEqual(try JSONCodec.decode(JSONCodec.encode(document)), document)
         XCTAssertEqual(report(document, .day, start).workedMinutes, 1)
         XCTAssertEqual(report(document, .day, end).workedMinutes, 0)
@@ -259,13 +265,13 @@ final class LedgerTests: XCTestCase {
     func testDailyNoteCanBeEditedAndSurvivesRemovingAllShifts() throws {
         let start = date(2026, 11, 9, 9)
         let key = day(start)
-        var document = TimesheetDocument(shifts: [Shift(start: start, end: date(2026, 11, 9, 12))])
+        var document = fixture(shifts: [Shift(start: start, end: date(2026, 11, 9, 12))])
         document.upsert(DailyNote(day: key, text: "Inventory"))
         document.upsert(DailyNote(day: key, text: "Inventory checked"))
         XCTAssertEqual(document.dailyNotes.count, 1)
         XCTAssertEqual(report(document, .day, start).workedMinutes, 180)
 
-        document.shifts.removeAll()
+        try document.deleteShift(id: document.shifts[0].id)
         let restored = try JSONCodec.decode(JSONCodec.encode(document))
         XCTAssertEqual(restored.dailyNote(for: key)?.text, "Inventory checked")
         XCTAssertEqual(report(restored, .day, start).dailyNotes, restored.dailyNotes)
@@ -282,8 +288,8 @@ final class LedgerTests: XCTestCase {
         let note = DailyNote(day: key, text: "Checked")
         XCTAssertThrowsError(try LedgerDay(isoDate: "2026-02-29"))
         XCTAssertThrowsError(try LedgerDay(isoDate: "2024-2-29"))
-        XCTAssertThrowsError(try TimeMath.validate(TimesheetDocument(dailyNotes: [note, note])))
-        XCTAssertThrowsError(try TimeMath.validate(TimesheetDocument(dailyNotes: [DailyNote(day: key, text: "   ")])))
+        XCTAssertThrowsError(try TimeMath.validate(fixture(dailyNotes: [note, note])))
+        XCTAssertThrowsError(try TimeMath.validate(fixture(dailyNotes: [DailyNote(day: key, text: "   ")])))
     }
 
     func testFinancialCategoriesAndOverpaymentUseExactCents() throws {
@@ -296,7 +302,7 @@ final class LedgerTests: XCTestCase {
             transaction(.paymentReceived, 120, on: start),
             transaction(.paymentReceived, 111, on: start)
         ]
-        let document = TimesheetDocument(settings: JobSettings(hourlyRateCents: 1530), shifts: [shift], transactions: entries)
+        let document = fixture(settings: JobSettings(hourlyRateCents: 1530), shifts: [shift], transactions: entries)
         let result = report(document, .all, start)
         XCTAssertEqual(result.workedMinutes, 1)
         XCTAssertEqual(result.financial.wagesEarnedCents, 26)
@@ -311,7 +317,7 @@ final class LedgerTests: XCTestCase {
     func testTransactionEditAndDeletionAreIndependentOfWork() throws {
         let start = date(2026, 11, 9, 9)
         let shift = Shift(start: start, end: date(2026, 11, 9, 10))
-        var document = TimesheetDocument(settings: JobSettings(hourlyRateCents: 1500), shifts: [shift])
+        var document = fixture(settings: JobSettings(hourlyRateCents: 1500), shifts: [shift])
         var entry = transaction(.paymentReceived, 500, on: start)
         document.upsert(entry)
         XCTAssertEqual(report(document, .day, start).outstandingCents, 1000)
@@ -334,16 +340,17 @@ final class LedgerTests: XCTestCase {
         let shift = Shift(start: start, end: date(2026, 12, 1, 1))
         let payment = transaction(.paymentReceived, 500, on: start)
         let note = DailyNote(day: day(start), text: "November note")
-        let document = TimesheetDocument(shifts: [shift], dailyNotes: [note], transactions: [payment])
+        let document = fixture(shifts: [shift], dailyNotes: [note], transactions: [payment])
         let tokyo = calendar("Asia/Tokyo")
         let novemberInTokyo = date(2026, 11, 30, 12, in: tokyo)
-        let november = report(document, .month, novemberInTokyo, in: tokyo)
-        XCTAssertEqual(november.workedMinutes, 0)
+        let traveled = try JSONCodec.decode(JSONCodec.encode(document), calendar: tokyo)
+        let november = report(traveled, .month, novemberInTokyo)
+        XCTAssertEqual(november.workedMinutes, 60)
         XCTAssertEqual(november.receivedCents, 500)
         XCTAssertEqual(november.dailyNotes, [note])
 
-        let december = report(document, .month, shift.end, in: tokyo)
-        XCTAssertEqual(december.workedMinutes, 120)
+        let december = report(traveled, .month, shift.end)
+        XCTAssertEqual(december.workedMinutes, 60)
         XCTAssertEqual(december.receivedCents, 0)
         XCTAssertTrue(december.dailyNotes.isEmpty)
     }
@@ -354,24 +361,24 @@ final class LedgerTests: XCTestCase {
         let civilDate = try LedgerDay(isoDate: "2011-12-30")
         let payment = FinancialTransaction(day: civilDate, category: .paymentReceived,
                                            description: "Payment elsewhere", amountCents: 1000)
-        let document = TimesheetDocument(transactions: [payment])
-        XCTAssertEqual(report(document, .day, start, in: samoa).receivedCents, 0)
-        XCTAssertEqual(report(document, .month, start, in: samoa).receivedCents, 1000)
+        let document = fixture(transactions: [payment], timeZone: samoa.timeZone)
+        XCTAssertEqual(report(document, .day, start).receivedCents, 0)
+        XCTAssertEqual(report(document, .month, start).receivedCents, 1000)
     }
 
     func testLedgerValidationRejectsDuplicateInvalidAndFractionalTransactions() throws {
         let start = date(2026, 11, 9)
         let entry = transaction(.additionalCompensation, 100, on: start)
-        let duplicate = TimesheetDocument(transactions: [entry, entry])
-        let negative = TimesheetDocument(transactions: [transaction(.paymentReceived, -1, on: start)])
-        let missingDescription = TimesheetDocument(transactions: [
+        let duplicate = fixture(transactions: [entry, entry])
+        let negative = fixture(transactions: [transaction(.paymentReceived, -1, on: start)])
+        let missingDescription = fixture(transactions: [
             transaction(.reimbursableExpense, 100, on: start, description: "")
         ])
         for invalid in [duplicate, negative, missingDescription] {
             XCTAssertThrowsError(try JSONCodec.encode(invalid))
         }
 
-        let valid = try JSONCodec.encode(TimesheetDocument(transactions: [entry]))
+        let valid = try JSONCodec.encode(fixture(transactions: [entry]))
         let fractional = String(decoding: valid, as: UTF8.self)
             .replacingOccurrences(of: "\"amountCents\" : 100", with: "\"amountCents\" : 100.5")
         XCTAssertThrowsError(try JSONCodec.decode(Data(fractional.utf8)))
@@ -389,10 +396,10 @@ final class LedgerTests: XCTestCase {
             transaction(.reimbursableExpense, 300, on: end),
             transaction(.nonReimbursableExpense, 400, on: end)
         ]
-        let document = TimesheetDocument(settings: JobSettings(hourlyRateCents: 1200),
+        let document = fixture(settings: JobSettings(hourlyRateCents: 1200),
                                          shifts: [shift], dailyNotes: [note], transactions: transactions)
         let result = report(document, .all, start)
-        let csv = String(decoding: TimeMath.csvReport(document, report: result, calendar: calendar()), as: UTF8.self)
+        let csv = String(decoding: TimeMath.csvReport(document, report: result), as: UTF8.self)
         let lines = csv.components(separatedBy: "\r\n")
         let shiftLines = lines.filter { $0.hasPrefix("Shift,") }
         XCTAssertEqual(shiftLines.count, 2)
@@ -418,7 +425,7 @@ final class LedgerTests: XCTestCase {
         }
         let transactions = shifts.map { transaction(.paymentReceived, 101, on: $0.start) }
         let days = Set(shifts.map { day($0.start) })
-        let document = TimesheetDocument(settings: JobSettings(hourlyRateCents: 1200),
+        let document = fixture(settings: JobSettings(hourlyRateCents: 1200),
                                          shifts: shifts,
                                          dailyNotes: days.sorted().map { DailyNote(day: $0, text: "Work log") },
                                          transactions: transactions)

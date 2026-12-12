@@ -65,11 +65,7 @@ final class TimesheetStore: ObservableObject {
         var next = document
         let index = next.shifts.firstIndex { $0.id == shift.id }
         try verify(index.map { next.shifts[$0] }, matches: original, record: "shift")
-        if let index {
-            next.shifts[index] = shift
-        } else {
-            next.shifts.append(shift)
-        }
+        next.upsert(shift)
         try commit(next)
     }
 
@@ -77,8 +73,7 @@ final class TimesheetStore: ObservableObject {
         var next = document
         let index = next.shifts.firstIndex { $0.id == shift.id }
         try verify(index.map { next.shifts[$0] }, matches: shift, record: "shift")
-        guard let index else { throw TimesheetError.invalid("This shift no longer exists.") }
-        next.shifts.remove(at: index)
+        try next.deleteShift(id: shift.id)
         try commit(next)
     }
 
@@ -135,7 +130,8 @@ final class TimesheetStore: ObservableObject {
     }
 
     func recoverPrevious() throws {
-        let incoming = try DiskStore.previousVersion(in: directory)
+        let calendar = lastLoadedData == nil ? Calendar.current : document.calendar
+        let incoming = try DiskStore.previousVersion(in: directory, calendar: calendar)
         try commit(incoming, allowReplacement: true)
     }
 

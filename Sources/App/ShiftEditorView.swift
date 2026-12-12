@@ -4,6 +4,7 @@ struct ShiftEditorView: View {
     @ObservedObject var store: TimesheetStore
     let existingShift: Shift?
     let suggestedDate: Date
+    private let calendar: Calendar
     @Environment(\.dismiss) private var dismiss
 
     @State private var start: Date
@@ -11,6 +12,8 @@ struct ShiftEditorView: View {
     @State private var unpaidBreaks: [WorkBreak]
     @State private var keepsLegacyBreak: Bool
     @State private var notes: String
+    @State private var editsHistoricalRate = false
+    @State private var historicalRate = ""
     @State private var showDeleteConfirmation = false
     @State private var inlineError: String?
     @State private var savedMessage: String?
@@ -19,7 +22,8 @@ struct ShiftEditorView: View {
         self.store = store
         self.existingShift = existingShift
         self.suggestedDate = suggestedDate
-        let cal = Calendar.current.ledgerCalendar
+        let cal = store.document.calendar
+        self.calendar = cal
         let base = cal.startOfDay(for: suggestedDate)
         let fallbackStart = cal.date(byAdding: .hour, value: 9, to: base) ?? suggestedDate
         let fallbackEnd = cal.date(byAdding: .hour, value: 3, to: fallbackStart) ?? suggestedDate
@@ -33,7 +37,8 @@ struct ShiftEditorView: View {
     private var draft: Shift {
         Shift(id: existingShift?.id ?? UUID(), start: start, end: end,
               unpaidBreaks: unpaidBreaks, notes: notes,
-              legacyBreakMinutes: keepsLegacyBreak ? (existingShift?.legacyBreakMinutes ?? 0) : 0)
+              legacyBreakMinutes: keepsLegacyBreak ? (existingShift?.legacyBreakMinutes ?? 0) : 0,
+              hourlyRate: existingShift?.hourlyRate)
     }
 
     private var previewText: String {
@@ -56,7 +61,7 @@ struct ShiftEditorView: View {
                             .fontWeight(.bold)
                     }
                 } header: { Text("Shift times") } footer: {
-                    Text("For overnight work, set End to the following date. Hours are split at midnight.")
+                    Text("Times use \(calendar.timeZone.identifier). For overnight work, set End to the following date.")
                 }
                 Section("Unpaid breaks") {
                     if keepsLegacyBreak {
@@ -78,6 +83,20 @@ struct ShiftEditorView: View {
                             }
                         }
                         Button("Add unpaid break") { addBreak() }
+                    }
+                }
+                Section("Hourly rate") {
+                    if let rate = existingShift?.hourlyRate {
+                        LabeledContent(rate.source == .legacyEstimate ? "Legacy estimate" : "Recorded rate",
+                                       value: ViewFormat.money(rate.cents))
+                        Toggle("Set historical rate", isOn: $editsHistoricalRate)
+                        if editsHistoricalRate {
+                            TextField("Hourly rate (USD)", text: $historicalRate).keyboardType(.decimalPad)
+                            Text("Saving applies this rate to the shift’s estimated wages.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    } else {
+                        LabeledContent("Default rate", value: ViewFormat.money(store.document.settings.hourlyRateCents))
                     }
                 }
                 Section("Details") {
@@ -141,7 +160,8 @@ struct ShiftEditorView: View {
                 Text("Your other shifts will remain saved.")
             }
         }
-        .environment(\.calendar, Calendar.current.ledgerCalendar)
+        .environment(\.calendar, calendar)
+        .environment(\.timeZone, calendar.timeZone)
         .tint(Theme.accent)
         .preferredColorScheme(.dark)
     }
@@ -150,10 +170,19 @@ struct ShiftEditorView: View {
         inlineError = nil
         savedMessage = nil
         do {
-            let shift = draft
+            guard store.document.calendar.timeZone == calendar.timeZone else {
+                throw TimesheetError.invalid("The ledger time zone changed. Reopen the shift before saving.")
+            }
+            var shift = draft
+            if editsHistoricalRate {
+                guard let cents = ViewFormat.parseCents(historicalRate) else {
+                    throw TimesheetError.invalid("Enter a valid historical hourly rate.")
+                }
+                try shift.setHourlyRate(cents)
+            }
             try store.upsert(shift, replacing: existingShift)
             if addAnother {
-                let cal = Calendar.current.ledgerCalendar
+                let cal = calendar
                 let day = cal.startOfDay(for: shift.start)
                 // Remain on the same day, with an adjacent-time suggestion when possible.
                 let nextStart = cal.isDate(shift.end, inSameDayAs: shift.start) ? shift.end : (cal.date(byAdding: .hour, value: 9, to: day) ?? day)
@@ -173,7 +202,7 @@ struct ShiftEditorView: View {
     private func dateTimePicker(_ label: String, selection: Binding<Date>) -> some View {
         let value = selection.wrappedValue
         DatePicker(label, selection: selection, displayedComponents: [.date, .hourAndMinute])
-        if let alternate = TimeMath.alternateOccurrence(of: value) {
+        if let alternate = TimeMath.alternateOccurrence(of: value, calendar: calendar) {
             let occurrence = alternate > value ? "second" : "first"
             Button("Use \(occurrence) occurrence of \(label.lowercased()) time") {
                 selection.wrappedValue = alternate

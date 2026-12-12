@@ -19,9 +19,9 @@ final class CoreAuditTests: XCTestCase {
         let document = TimesheetDocument(shifts: [
             Shift(start: saturday, end: saturday.addingTimeInterval(3600)),
             Shift(start: sunday, end: sunday.addingTimeInterval(7200))
-        ])
-        let prior = TimeMath.report(document, period: .week, containing: thursday, calendar: cal)
-        let next = TimeMath.report(document, period: .week, containing: sunday, calendar: cal)
+        ], timeZone: cal.timeZone)
+        let prior = TimeMath.report(document, period: .week, containing: thursday)
+        let next = TimeMath.report(document, period: .week, containing: sunday)
         XCTAssertEqual(prior.range, ReportPeriod.week.range(containing: saturday, settings: document.settings, calendar: cal))
         XCTAssertEqual(prior.range.end, next.range.start)
         XCTAssertEqual(prior.workedMinutes + next.workedMinutes, 180)
@@ -37,8 +37,8 @@ final class CoreAuditTests: XCTestCase {
         XCTAssertEqual(TimeMath.alternateOccurrence(of: first, calendar: cal), second)
         XCTAssertEqual(TimeMath.alternateOccurrence(of: second, calendar: cal), first)
         let shift = Shift(start: first, end: second)
-        XCTAssertEqual(TimeMath.report(TimesheetDocument(shifts: [shift]), period: .day,
-                                       containing: first, calendar: cal).workedMinutes, 30)
+        XCTAssertEqual(TimeMath.report(TimesheetDocument(shifts: [shift], timeZone: cal.timeZone), period: .day,
+                                       containing: first).workedMinutes, 30)
     }
 
     private func legacy(_ timestamp: String, extra: String = "") -> Data {
@@ -116,20 +116,21 @@ final class CoreAuditTests: XCTestCase {
         }
     }
 
-    func testChangingRateAndZoneRepricesAndRegroupsExistingWork() throws {
+    func testChangingDefaultAndDeviceZonePreservesExistingWork() throws {
         let utc = calendar()
         let west = calendar("America/Los_Angeles")
         let shift = Shift(start: start, end: start.addingTimeInterval(3600))
         let note = DailyNote(day: LedgerDay(containing: start, calendar: utc), text: "Thursday")
-        var document = TimesheetDocument(settings: JobSettings(hourlyRateCents: 1500), shifts: [shift], dailyNotes: [note])
+        var document = TimesheetDocument(settings: JobSettings(hourlyRateCents: 1500), shifts: [shift], dailyNotes: [note], timeZone: utc.timeZone)
         let noon = start.addingTimeInterval(43200)
-        let original = TimeMath.report(document, period: .day, containing: noon, calendar: utc)
+        let original = TimeMath.report(document, period: .day, containing: noon)
         XCTAssertEqual(original.earnedCents, 1500)
-        let moved = TimeMath.report(document, period: .day, containing: noon, calendar: west)
-        XCTAssertEqual(moved.workedMinutes, 0)
+        let reopened = try JSONCodec.decode(JSONCodec.encode(document), calendar: west)
+        let moved = TimeMath.report(reopened, period: .day, containing: noon)
+        XCTAssertEqual(moved.workedMinutes, 60)
         XCTAssertEqual(moved.dailyNotes, [note])
         document.settings.hourlyRateCents = 2000
-        XCTAssertEqual(TimeMath.report(document, period: .all, containing: noon, calendar: west).earnedCents, 2000)
+        XCTAssertEqual(TimeMath.report(document, period: .all, containing: noon).earnedCents, 1500)
     }
     func testInterruptedSaveBeforePrimaryReplacementRetainsOlderSnapshot() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -176,13 +177,13 @@ final class CoreAuditTests: XCTestCase {
             return Shift(start: morning, end: morning.addingTimeInterval(28800))
         }
         let settings = JobSettings(hourlyRateCents: 1200, overtimeAfter40Hours: true)
-        let doc = TimesheetDocument(settings: settings, shifts: [overnight] + shifts)
+        let doc = TimesheetDocument(settings: settings, shifts: [overnight] + shifts, timeZone: cal.timeZone)
         try TimeMath.validate(doc)
-        let friday = TimeMath.report(doc, period: .day, containing: shifts[5].start, calendar: cal)
+        let friday = TimeMath.report(doc, period: .day, containing: shifts[5].start)
         XCTAssertEqual(friday.overtimeMinutes, 480)
         XCTAssertFalse(friday.hasUnresolvedOvertime)
         XCTAssertEqual(friday.earnedCents, 14400)
-        let thursday = TimeMath.report(doc, period: .day, containing: shifts[4].start, calendar: cal)
+        let thursday = TimeMath.report(doc, period: .day, containing: shifts[4].start)
         XCTAssertTrue(thursday.hasUnresolvedOvertime)
         XCTAssertEqual(thursday.overtimeMinutes, 90)
     }
@@ -203,10 +204,10 @@ final class CoreAuditTests: XCTestCase {
         let shifts = [start, start.addingTimeInterval(86400)].map {
             Shift(start: $0, end: $0.addingTimeInterval(60))
         }
-        let doc = TimesheetDocument(settings: JobSettings(hourlyRateCents: 1530), shifts: shifts)
-        let totals = shifts.map { TimeMath.report(doc, period: .day, containing: $0.start, calendar: calendar()) }
+        let doc = TimesheetDocument(settings: JobSettings(hourlyRateCents: 1530), shifts: shifts, timeZone: calendar().timeZone)
+        let totals = shifts.map { TimeMath.report(doc, period: .day, containing: $0.start) }
         XCTAssertEqual(totals.map(\.outstandingCents), [26, 26])
-        XCTAssertEqual(TimeMath.report(doc, period: .all, containing: start, calendar: calendar()).outstandingCents, 51)
+        XCTAssertEqual(TimeMath.report(doc, period: .all, containing: start).outstandingCents, 51)
     }
     func testDamagedStagingFileCannotBlockGoodPrimaryOrPreviousRecovery() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

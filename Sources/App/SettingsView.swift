@@ -27,7 +27,7 @@ struct SettingsView: View {
         _hourlyRate = State(initialValue: ViewFormat.rateText(store.document.settings.hourlyRateCents))
         _weekStartsMonday = State(initialValue: store.document.settings.weekStartsMonday)
         _overtimeAfter40Hours = State(initialValue: store.document.settings.overtimeAfter40Hours)
-        _payPeriodAnchor = State(initialValue: store.document.settings.payPeriodAnchor ?? Calendar.current.ledgerCalendar.date(from: DateComponents(year: 2026, month: 1, day: 4)) ?? Date())
+        _payPeriodAnchor = State(initialValue: store.document.settings.payPeriodAnchor ?? store.document.calendar.date(from: DateComponents(year: 2026, month: 1, day: 4)) ?? Date())
     }
 
     var body: some View {
@@ -42,7 +42,7 @@ struct SettingsView: View {
                             .frame(maxWidth: 190)
                     }
                     HStack {
-                        Text("Hourly rate")
+                        Text("Default hourly rate")
                         Spacer()
                         Text("$").foregroundStyle(Theme.secondary)
                         TextField("0.00", text: $hourlyRate)
@@ -56,7 +56,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Job and pay")
                 } footer: {
-                    Text("Pay estimates are before taxes. Optional overtime is 1.5× after 40 hours; employer payroll rules may differ. Set the two-week anchor to a known pay-period start; it is aligned to your selected workweek start. Changing rate or overtime recalculates all history.")
+                    Text("The default rate applies to new shifts. Changing overtime or the workweek start can recalculate historical overtime. The two-week anchor aligns to your selected workweek start.")
                 }
                 Section {
                     Button("Save job settings") { saveSettings() }
@@ -87,6 +87,13 @@ struct SettingsView: View {
                 } footer: {
                     Text("Choose On My iPhone for an entirely local backup, or iCloud Drive for an optional Apple-managed backup. Restoring replaces the current timesheet after confirmation.")
                 }
+                Section("Ledger time zone") {
+                    Text(store.document.ledgerTimeZone.identifier)
+                    if store.document.ledgerTimeZone.source == .legacyInferred {
+                        Text("This ledger uses the time zone at upgrade or import. The older file had no saved time zone.")
+                            .font(.footnote)
+                    }
+                }
                 Section("Local storage") {
                     Label("No server, accounts, analytics, or tracking", systemImage: "lock.shield")
                     Text("Working data: On My iPhone → SplitHours → timesheet.json")
@@ -112,7 +119,7 @@ struct SettingsView: View {
             .fileExporter(isPresented: $isExporting,
                           document: exportFile,
                           contentType: .json,
-                          defaultFilename: "SplitHours-backup-\(Self.backupDateString())") { result in
+                          defaultFilename: "SplitHours-backup-\(LedgerDay(containing: Date(), calendar: store.document.calendar).isoDate)") { result in
                 switch result {
                 case .success: inlineMessage = "Backup exported. Check the selected Files folder."
                 case .failure(let error): inlineMessage = "Export failed: \(error.localizedDescription)"
@@ -134,7 +141,10 @@ struct SettingsView: View {
                 }
                 Button("Cancel", role: .cancel) { pendingRestore = nil }
             } message: {
-                Text("The current timesheet will be preserved as the previous local snapshot when available. This action replaces the active records.")
+                if let pendingRestore {
+                    let zone = pendingRestore.ledgerTimeZone
+                    Text("This replaces the active records. After restoring, the ledger will use \(zone.identifier).")
+                }
             }
             .confirmationDialog("Recover the previous local timesheet?", isPresented: $confirmRecovery) {
                 Button("Recover previous version", role: .destructive) {
@@ -146,16 +156,10 @@ struct SettingsView: View {
                 }
             }
         }
-        .environment(\.calendar, Calendar.current.ledgerCalendar)
+        .environment(\.calendar, store.document.calendar)
+        .environment(\.timeZone, store.document.calendar.timeZone)
         .tint(Theme.accent)
         .preferredColorScheme(.dark)
-    }
-
-    private static func backupDateString() -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd"
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        return formatter.string(from: Date())
     }
 
     private func reloadFormSettings() {
@@ -165,7 +169,7 @@ struct SettingsView: View {
         hourlyRate = ViewFormat.rateText(settings.hourlyRateCents)
         weekStartsMonday = settings.weekStartsMonday
         overtimeAfter40Hours = settings.overtimeAfter40Hours
-        payPeriodAnchor = settings.payPeriodAnchor ?? Calendar.current.ledgerCalendar.date(from: DateComponents(year: 2026, month: 1, day: 4)) ?? Date()
+        payPeriodAnchor = settings.payPeriodAnchor ?? store.document.calendar.date(from: DateComponents(year: 2026, month: 1, day: 4)) ?? Date()
     }
 
     private func saveSettings() {
@@ -174,11 +178,16 @@ struct SettingsView: View {
             return
         }
         do {
+            let calendar = store.document.calendar
+            let fallbackAnchor = calendar.date(from: DateComponents(year: 2026, month: 1, day: 4))
+            let originalPickerDate = loadedSettings.payPeriodAnchor ?? fallbackAnchor
+            let anchor = originalPickerDate == payPeriodAnchor
+                ? loadedSettings.payPeriodAnchor : calendar.startOfDay(for: payPeriodAnchor)
             let settings = JobSettings(jobName: jobName.trimmingCharacters(in: .whitespacesAndNewlines),
                                        hourlyRateCents: cents,
                                        weekStartsMonday: weekStartsMonday,
                                        overtimeAfter40Hours: overtimeAfter40Hours,
-                                       payPeriodAnchor: Calendar.current.ledgerCalendar.startOfDay(for: payPeriodAnchor))
+                                       payPeriodAnchor: anchor)
             try store.saveSettings(settings, replacing: loadedSettings)
             loadedSettings = settings
             inlineMessage = "Job settings saved locally."

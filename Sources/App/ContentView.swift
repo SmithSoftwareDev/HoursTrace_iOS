@@ -31,10 +31,10 @@ struct ContentView: View {
     @State private var exportName = "SplitHours-timesheet"
     @State private var exportMessage: String?
 
-    private var calendar: Calendar { Calendar.current.ledgerCalendar }
+    private var calendar: Calendar { store.document.calendar }
     private var settings: JobSettings { store.document.settings }
-    private var week: WeekTotals { TimeMath.weekTotals(store.document, containing: selectedDate, calendar: calendar) }
-    private var currentReport: PeriodTotals { TimeMath.report(store.document, period: reportPeriod, containing: reportDate, calendar: calendar) }
+    private var week: WeekTotals { TimeMath.weekTotals(store.document, containing: selectedDate) }
+    private var currentReport: PeriodTotals { TimeMath.report(store.document, period: reportPeriod, containing: reportDate) }
 
     var body: some View {
         Group {
@@ -55,6 +55,7 @@ struct ContentView: View {
             ShiftEditorView(store: store, existingShift: route.existingShift, suggestedDate: route.date)
         }
         .environment(\.calendar, calendar)
+        .environment(\.timeZone, calendar.timeZone)
         .sheet(item: $noteRoute) { route in
             DailyNoteEditor(store: store, day: route.day)
         }
@@ -123,7 +124,7 @@ struct ContentView: View {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(settings.jobName).font(.title2.bold())
-                    Text("\(ViewFormat.money(settings.hourlyRateCents))/hour").font(.footnote).foregroundStyle(Theme.secondary)
+                    Text("Default rate \(ViewFormat.money(settings.hourlyRateCents))/hour").font(.footnote).foregroundStyle(Theme.secondary)
                 }
                 Spacer()
                 Button("Today") { selectedDate = Date() }.font(.subheadline.weight(.semibold))
@@ -161,9 +162,9 @@ struct ContentView: View {
     }
 
     private var calendarScreen: some View {
-        let month = ReportPeriod.month.range(containing: selectedDate, settings: settings, calendar: calendar)
-        let monthReport = TimeMath.report(store.document, period: .month, containing: selectedDate, calendar: calendar)
-        let dayReport = TimeMath.report(store.document, period: .day, containing: selectedDate, calendar: calendar)
+        let monthReport = TimeMath.report(store.document, period: .month, containing: selectedDate)
+        let month = monthReport.range
+        let dayReport = TimeMath.report(store.document, period: .day, containing: selectedDate)
         let count = calendar.range(of: .day, in: .month, for: month.start)?.count ?? 0
         let firstWeekday = settings.weekStartsMonday ? 2 : 1
         let offset = (calendar.component(.weekday, from: month.start) - firstWeekday + 7) % 7
@@ -320,8 +321,6 @@ struct ContentView: View {
                     }
                 }.background(Theme.panel, in: RoundedRectangle(cornerRadius: 16))
             }
-            Text("Wages are estimated at your current rate.")
-                .font(.footnote).foregroundStyle(Theme.secondary)
         }
     }
 
@@ -335,9 +334,9 @@ struct ContentView: View {
         store.refreshFromDisk()
         guard store.isReady else { return }
         let report = currentReport
-        exportFile = CSVReportFile(contents: TimeMath.csvReport(store.document, report: report, calendar: calendar))
-        let fmt = DateFormatter(); fmt.locale = Locale(identifier: "en_US_POSIX"); fmt.dateFormat = "yyyy-MM-dd"
-        exportName = reportPeriod == .all ? "SplitHours-all-records" : "SplitHours-\(fmt.string(from: report.range.start))"
+        exportFile = CSVReportFile(contents: TimeMath.csvReport(store.document, report: report))
+        let startDay = LedgerDay(containing: report.range.start, calendar: calendar)
+        exportName = reportPeriod == .all ? "SplitHours-all-records" : "SplitHours-\(startDay.isoDate)"
         isExporting = true
     }
 
@@ -383,7 +382,12 @@ struct ContentView: View {
                     Spacer()
                     Text("Before taxes")
                 }.font(.caption).foregroundStyle(Theme.secondary)
-                detailLine("Outstanding balance", ViewFormat.money(report.outstandingCents)).font(.subheadline)
+                detailLine(report.period == .all ? "All-time balance" : "Period balance",
+                           ViewFormat.money(report.outstandingCents)).font(.subheadline)
+                if report.period != .all {
+                    Text("Wages are rounded per report. Use All for the ledger balance.")
+                        .font(.footnote).foregroundStyle(Theme.secondary)
+                }
                 allocationNotice(report)
             }
         }
@@ -397,6 +401,10 @@ struct ContentView: View {
     private func allocationNotice(_ report: PeriodTotals) -> some View {
         if report.pendingBreakMinutes > 0 {
             Text("Up to \(report.pendingBreakMinutes) unpaid minutes are pending because an imported break has no times. Hours, estimated wages and the balance may be overstated until you enter the break times.")
+                .font(.footnote).foregroundStyle(Theme.secondary)
+        }
+        if report.usesLegacyRates {
+            Text("Includes shifts estimated using the default rate saved in an older ledger.")
                 .font(.footnote).foregroundStyle(Theme.secondary)
         }
         if report.hasUnresolvedOvertime {
@@ -439,7 +447,7 @@ struct ContentView: View {
             HStack(spacing: 9) {
                 RoundedRectangle(cornerRadius: 2).fill(Theme.accent).frame(width: 3, height: 26)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("\(slice.start.formatted(date: .omitted, time: .shortened)) – \(slice.end.formatted(date: .omitted, time: .shortened))")
+                    Text("\(formatted(slice.start, .dateTime.hour().minute())) – \(formatted(slice.end, .dateTime.hour().minute()))")
                         .font(.subheadline.weight(.medium)).foregroundStyle(Theme.foreground)
                     if !details.isEmpty {
                         Text(details).font(.caption).foregroundStyle(Theme.secondary).lineLimit(2)
