@@ -1,463 +1,410 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
-private struct EditorRoute: Identifiable {
+private enum LedgerTab: Hashable {
+    case overview, hours, finances
+}
+
+private enum LedgerSheet {
+    case settings
+    case shift(Date, Shift?)
+    case note(LedgerDay)
+    case transaction(FinancialTransaction?)
+}
+
+private struct SheetPresentation: Identifiable {
     let id = UUID()
-    let existingShift: Shift?
-    let date: Date
-}
-
-private struct NoteRoute: Identifiable {
-    let day: LedgerDay
-    var id: LedgerDay { day }
-}
-
-private enum MainTab: String, CaseIterable {
-    case timesheet = "Timesheet", calendar = "Calendar", reports = "Reports"
+    let content: LedgerSheet
 }
 
 struct ContentView: View {
     @ObservedObject var store: TimesheetStore
-    @State private var tab: MainTab = .timesheet
-    @State private var selectedDate = Date()
-    @State private var reportDate = Date()
-    @State private var reportPeriod: ReportPeriod = .week
-    @State private var editorRoute: EditorRoute?
-    @State private var showSettings = false
-    @State private var noteRoute: NoteRoute?
-    @State private var showFinancialLedger = false
-    @State private var exportFile: CSVReportFile?
-    @State private var isExporting = false
-    @State private var exportName = "SplitHours-timesheet"
-    @State private var exportMessage: String?
+    @State private var tab = LedgerTab.overview
+    @State private var hoursPath: [LedgerDay] = []
+    @State private var sheet: SheetPresentation?
 
     private var calendar: Calendar { store.document.calendar }
-    private var settings: JobSettings { store.document.settings }
-    private var week: WeekTotals { TimeMath.weekTotals(store.document, containing: selectedDate) }
-    private var currentReport: PeriodTotals { TimeMath.report(store.document, period: reportPeriod, containing: reportDate) }
 
     var body: some View {
         Group {
             if store.isReady {
                 TabView(selection: $tab) {
-                    screen(title: "Timesheet", addDate: selectedDate) { weekScreen }
-                        .tabItem { Label("Timesheet", systemImage: "list.bullet.rectangle") }.tag(MainTab.timesheet)
-                    screen(title: "Calendar", addDate: selectedDate) { calendarScreen }
-                        .tabItem { Label("Calendar", systemImage: "calendar") }.tag(MainTab.calendar)
-                    screen(title: "Reports", addDate: nil) { reportsScreen }
-                        .tabItem { Label("Reports", systemImage: "chart.bar.xaxis") }.tag(MainTab.reports)
+                    NavigationStack {
+                        OverviewView(document: store.document, onAddHours: { present(.shift(Date(), nil)) },
+                                     onAddTransaction: { present(.transaction(nil)) })
+                            .toolbar {
+                                ToolbarItem(placement: .topBarTrailing) { settingsButton }
+                            }
+                    }
+                    .tabItem { Label("Overview", systemImage: "list.bullet.rectangle") }
+                    .tag(LedgerTab.overview)
+
+                    NavigationStack(path: $hoursPath) {
+                        HoursHistoryView(store: store, path: $hoursPath,
+                                         onAddHours: { present(.shift($0, nil)) },
+                                         onEditShift: { present(.shift($0.start, $0)) },
+                                         onEditNote: { present(.note($0)) })
+                    }
+                    .tabItem { Label("Hours", systemImage: "clock") }
+                    .tag(LedgerTab.hours)
+
+                    NavigationStack {
+                        FinancialLedgerView(document: store.document, onEdit: { present(.transaction($0)) })
+                            .toolbar {
+                                ToolbarItem(placement: .topBarTrailing) {
+                                    Button { present(.transaction(nil)) } label: {
+                                        Label("Add transaction", systemImage: "plus")
+                                    }
+                                }
+                            }
+                    }
+                    .tabItem { Label("Payments & Expenses", systemImage: "dollarsign.circle") }
+                    .tag(LedgerTab.finances)
                 }
             } else {
-                NavigationStack { storageUnavailable.navigationTitle("SplitHours") }
+                NavigationStack {
+                    ContentUnavailableView {
+                        Label("Ledger unavailable", systemImage: "externaldrive.badge.exclamationmark")
+                    } description: {
+                        Text("Open Settings to restore a JSON backup or recover a previous local version.")
+                    } actions: {
+                        Button("Open Settings") { present(.settings) }.buttonStyle(.borderedProminent)
+                    }
+                    .navigationTitle("SplitHours")
+                }
             }
         }
-        .sheet(item: $editorRoute) { route in
-            ShiftEditorView(store: store, existingShift: route.existingShift, suggestedDate: route.date)
+        .sheet(item: $sheet) { presentation in
+            switch presentation.content {
+            case .settings:
+                SettingsView(store: store)
+            case let .shift(date, shift):
+                ShiftEditorView(store: store, existingShift: shift, suggestedDate: date)
+            case let .note(day):
+                DailyNoteEditor(store: store, day: day)
+            case let .transaction(transaction):
+                TransactionEditor(store: store, transaction: transaction,
+                                  defaultDay: LedgerDay(containing: Date(), calendar: calendar))
+            }
         }
         .environment(\.calendar, calendar)
         .environment(\.timeZone, calendar.timeZone)
-        .sheet(item: $noteRoute) { route in
-            DailyNoteEditor(store: store, day: route.day)
-        }
-        .sheet(isPresented: $showFinancialLedger) {
-            FinancialLedgerView(store: store, defaultDay: LedgerDay(containing: reportDate, calendar: calendar))
-        }
-        .sheet(isPresented: $showSettings) { SettingsView(store: store) }
-        .fileExporter(isPresented: $isExporting, document: exportFile, contentType: .commaSeparatedText,
-                      defaultFilename: exportName) { result in
-            switch result {
-            case .success: exportMessage = "CSV exported to your selected Files location."
-            case .failure(let error): store.showError(error)
-            }
-        }
-        .alert("SplitHours", isPresented: Binding(
-            get: { store.errorMessage != nil || exportMessage != nil },
-            set: { if !$0 { store.errorMessage = nil; exportMessage = nil } }
+        .alert("Ledger error", isPresented: Binding(
+            get: { store.errorMessage != nil },
+            set: { if !$0 { store.errorMessage = nil } }
         )) {
-            Button("OK", role: .cancel) { store.errorMessage = nil; exportMessage = nil }
-        } message: { Text(store.errorMessage ?? exportMessage ?? "") }
+            Button("OK", role: .cancel) { store.errorMessage = nil }
+        } message: {
+            Text(store.errorMessage ?? "")
+        }
     }
 
-    private func screen<Content: View>(title: String, addDate: Date?, @ViewBuilder content: () -> Content) -> some View {
-        NavigationStack {
-            ScrollView {
-                content().padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 24)
-            }
-            .background(Theme.background.ignoresSafeArea())
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button { showSettings = true } label: { Image(systemName: "gearshape") }
-                        .accessibilityLabel("Settings and backups")
+    private var settingsButton: some View {
+        Button { present(.settings) } label: {
+            Label("Settings and data", systemImage: "gearshape")
+        }
+    }
+
+    private func present(_ content: LedgerSheet) {
+        sheet = SheetPresentation(content: content)
+    }
+}
+
+private struct OverviewView: View {
+    let document: TimesheetDocument
+    let onAddHours: () -> Void
+    let onAddTransaction: () -> Void
+    @State private var period = ReportPeriod.week
+    @State private var selectedDate = Date()
+
+    var body: some View {
+        let allTime = TimeMath.report(document, period: .all, containing: selectedDate)
+        let report = period == .all ? allTime : TimeMath.report(document, period: period, containing: selectedDate)
+        List {
+            Section {
+                Button(action: onAddHours) {
+                    Label("Add hours", systemImage: "plus.circle.fill")
+                }.fontWeight(.semibold)
+                Button(action: onAddTransaction) {
+                    Label("Add transaction", systemImage: "plus")
                 }
-                if let addDate {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button { addShift(addDate) } label: { Image(systemName: "plus.circle.fill").font(.title2) }
-                            .accessibilityLabel("Add shift")
+            }
+
+            Section {
+                Picker("Summary period", selection: $period) {
+                    Text("Week").tag(ReportPeriod.week)
+                    Text("Month").tag(ReportPeriod.month)
+                    Text("All time").tag(ReportPeriod.all)
+                }
+                .pickerStyle(.segmented)
+                if period != .all {
+                    periodNavigation(report.range)
+                }
+            }
+
+            Section {
+                LabeledContent("Hours worked",
+                               value: ViewFormat.worked(report.workedMinutes,
+                                                        pendingBreakMinutes: report.pendingBreakMinutes))
+                    .fontWeight(.semibold)
+                amount("Estimated wages", report.earnedCents)
+                amount("Additional compensation", report.financial.additionalCompensationCents)
+                amount("Reimbursable expenses", report.financial.reimbursableExpensesCents)
+                amount("Payments received", report.receivedCents)
+                if period != .all {
+                    amount("Period balance", report.outstandingCents).fontWeight(.semibold)
+                }
+                amount("Non-reimbursable expenses", report.financial.nonReimbursableExpensesCents)
+            } footer: {
+                EstimateNotes(report: report)
+            }
+
+            Section {
+                amount("All-time outstanding", allTime.outstandingCents).fontWeight(.semibold)
+            } footer: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Wages and balances are estimates. Each report rounds wages once. Use the all-time balance for the full ledger.")
+                    if period != .all {
+                        EstimateNotes(report: allTime)
                     }
                 }
             }
         }
+        .ledgerList()
+        .navigationTitle("Overview")
+        .onChange(of: period) { _, _ in selectedDate = Date() }
     }
 
-    private var storageUnavailable: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Image(systemName: "externaldrive.badge.exclamationmark").font(.largeTitle).foregroundStyle(Theme.accent)
-            Text("Saved data needs attention").font(.title2.bold())
-            Text("New entries are disabled until your working file is repaired or restored. Your existing file has not been overwritten.")
-                .foregroundStyle(Theme.secondary)
-            Button("Open backup and recovery") { showSettings = true }.buttonStyle(.borderedProminent)
+    private func amount(_ title: String, _ cents: Int) -> some View {
+        LabeledContent(title) {
+            Text(ViewFormat.money(cents)).monospacedDigit()
         }
-        .padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(Theme.background.ignoresSafeArea())
     }
 
-    private func addShift(_ date: Date) {
-        editorRoute = EditorRoute(existingShift: nil, date: date)
+    private func periodNavigation(_ range: DateInterval) -> some View {
+        HStack(spacing: 8) {
+            Button {
+                selectedDate = range.start.addingTimeInterval(-1)
+            } label: {
+                Image(systemName: "chevron.left").frame(minWidth: 44, minHeight: 44)
+            }.accessibilityLabel("Previous period")
+            Spacer(minLength: 0)
+            Text(periodTitle(range))
+                .font(.subheadline)
+                .multilineTextAlignment(.center)
+            Spacer(minLength: 0)
+            Button {
+                selectedDate = range.end
+            } label: {
+                Image(systemName: "chevron.right").frame(minWidth: 44, minHeight: 44)
+            }.accessibilityLabel("Next period")
+        }
+        .buttonStyle(.borderless)
     }
 
-    private var weekScreen: some View {
-        let week = self.week
-        let report = week.report
-        return VStack(alignment: .leading, spacing: 15) {
-            HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(settings.jobName).font(.title2.bold())
-                    Text("Default rate \(ViewFormat.money(settings.hourlyRateCents))/hour").font(.footnote).foregroundStyle(Theme.secondary)
-                }
-                Spacer()
-                Button("Today") { selectedDate = Date() }.font(.subheadline.weight(.semibold))
+    private func periodTitle(_ range: DateInterval) -> String {
+        let calendar = document.calendar
+        if period == .month {
+            return ViewFormat.date(range.start, .dateTime.month(.wide).year(), calendar: calendar)
+        }
+        let last = range.end.addingTimeInterval(-1)
+        let start = ViewFormat.date(range.start, .dateTime.month(.abbreviated).day(), calendar: calendar)
+        let end = ViewFormat.date(last, .dateTime.month(.abbreviated).day().year(), calendar: calendar)
+        return "\(start) – \(end)"
+    }
+}
+
+private struct HoursHistoryView: View {
+    @ObservedObject var store: TimesheetStore
+    @Binding var path: [LedgerDay]
+    let onAddHours: (Date) -> Void
+    let onEditShift: (Shift) -> Void
+    let onEditNote: (LedgerDay) -> Void
+    @State private var showingDatePicker = false
+    @State private var pickedDate = Date()
+    @State private var pendingDay: LedgerDay?
+
+    var body: some View {
+        let days = TimeMath.hoursHistory(store.document)
+        let calendar = store.document.calendar
+        List {
+            if days.isEmpty {
+                ContentUnavailableView("No hours or daily notes", systemImage: "calendar",
+                                       description: Text("Add hours or use Open day to start a daily note."))
             }
-            rangeSelector(title: rangeTitle(report.range), previous: { moveSelected(.day, -7) }, next: { moveSelected(.day, 7) })
-            summary(report)
-            Button { addShift(selectedDate) } label: {
-                Label("Add Shift", systemImage: "plus").font(.headline)
-                    .frame(maxWidth: .infinity).padding(.vertical, 13)
-                    .foregroundStyle(Theme.background)
-                    .background(Theme.accent, in: RoundedRectangle(cornerRadius: 13))
-            }.buttonStyle(.plain)
-            Text("YOUR WEEK").font(.caption.weight(.semibold)).tracking(1).foregroundStyle(Theme.secondary)
-            VStack(spacing: 0) {
-                ForEach(week.days, id: \.date) { day in
-                    dayGroup(day.date, slices: day.slices, allowsAdding: true)
-                    if day.date != week.days.last?.date { Divider().padding(.leading, 12) }
-                }
-            }
-            .background(Theme.panel, in: RoundedRectangle(cornerRadius: 16))
-            Button { reportDate = selectedDate; reportPeriod = .week; tab = .reports } label: {
-                HStack { Label("View weekly report", systemImage: "chart.bar"); Spacer(); Image(systemName: "chevron.right") }
-                    .font(.subheadline.weight(.medium)).padding(13)
-                    .background(Theme.panel, in: RoundedRectangle(cornerRadius: 12))
-            }.buttonStyle(.plain)
-        }
-    }
-
-    private func moveSelected(_ component: Calendar.Component, _ amount: Int) {
-        if component == .day {
-            selectedDate = TimeMath.dayBoundary(amount, from: selectedDate, calendar: calendar)
-        } else if let next = calendar.date(byAdding: component, value: amount, to: selectedDate) {
-            selectedDate = next
-        }
-    }
-
-    private var calendarScreen: some View {
-        let monthReport = TimeMath.report(store.document, period: .month, containing: selectedDate)
-        let month = monthReport.range
-        let dayReport = TimeMath.report(store.document, period: .day, containing: selectedDate)
-        let count = calendar.range(of: .day, in: .month, for: month.start)?.count ?? 0
-        let firstWeekday = settings.weekStartsMonday ? 2 : 1
-        let offset = (calendar.component(.weekday, from: month.start) - firstWeekday + 7) % 7
-        let symbols = calendar.veryShortStandaloneWeekdaySymbols
-        let columns = Array(repeating: GridItem(.flexible(minimum: 0), spacing: 4), count: 7)
-        let grouped = Dictionary(grouping: monthReport.slices, by: \.day)
-        let noteDays = Set(monthReport.dailyNotes.map(\.day))
-        let day = LedgerDay(containing: selectedDate, calendar: calendar)
-        let note = store.document.dailyNote(for: day)
-        return VStack(alignment: .leading, spacing: 15) {
-            rangeSelector(title: formatted(month.start, .dateTime.month(.wide).year()),
-                          previous: { moveSelected(.month, -1) }, next: { moveSelected(.month, 1) })
-            TintedCard {
-                VStack(spacing: 8) {
-                    LazyVGrid(columns: columns, spacing: 6) {
-                        ForEach(0..<7) { index in
-                            Text(symbols[(firstWeekday - 1 + index) % 7]).font(.caption.bold()).foregroundStyle(Theme.secondary)
+            ForEach(days) { entry in
+                NavigationLink(value: entry.day) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(ViewFormat.day(entry.day, calendar: calendar)).font(.headline)
+                        Text(ViewFormat.worked(entry.workedMinutes, pendingBreakMinutes: entry.pendingBreakMinutes))
+                            .foregroundStyle(Theme.accent)
+                        ForEach(entry.slices) { slice in
+                            WorkIntervalRow(slice: slice, calendar: calendar)
                         }
-                        ForEach(0..<(offset + count), id: \.self) { index in
-                            if index < offset {
-                                Color.clear.frame(height: 46).accessibilityHidden(true)
-                            } else if let date = calendarDate(index - offset + 1, in: month.start) {
-                                let slices = grouped[calendar.startOfDay(for: date)] ?? []
-                                let minutes = slices.reduce(0) { $0 + $1.workedMinutes }
-                                let hasPendingBreak = slices.contains { $0.pendingBreakMinutes > 0 }
-                                calendarCell(date, minutes: minutes, hasPendingBreak: hasPendingBreak,
-                                             hasNote: noteDays.contains(LedgerDay(containing: date, calendar: calendar)))
-                            } else {
-                                Color.clear.frame(height: 46).accessibilityHidden(true)
+                        if let note = entry.note {
+                            Label {
+                                Text(note.text).lineLimit(2)
+                            } icon: {
+                                Image(systemName: "note.text")
+                            }
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        }
+        .ledgerList()
+        .navigationTitle("Hours")
+        .navigationDestination(for: LedgerDay.self) { day in
+            detail(day)
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    pickedDate = Date()
+                    showingDatePicker = true
+                } label: {
+                    Label("Open day", systemImage: "calendar")
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { onAddHours(Date()) } label: { Label("Add hours", systemImage: "plus") }
+            }
+        }
+        .sheet(isPresented: $showingDatePicker, onDismiss: openPickedDay) {
+            NavigationStack {
+                Form {
+                    DatePicker("Ledger date", selection: $pickedDate, displayedComponents: .date)
+                        .datePickerStyle(.graphical)
+                }
+                .ledgerList()
+                .navigationTitle("Open day")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { showingDatePicker = false }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Open") {
+                            pendingDay = LedgerDay(containing: pickedDate, calendar: calendar)
+                            showingDatePicker = false
+                        }
+                    }
+                }
+            }
+            .environment(\.calendar, calendar)
+            .environment(\.timeZone, calendar.timeZone)
+        }
+    }
+
+    private func openPickedDay() {
+        guard let pendingDay else { return }
+        path.append(pendingDay)
+        self.pendingDay = nil
+    }
+
+    private func detail(_ day: LedgerDay) -> some View {
+        HoursDayView(store: store, day: day, onAddHours: onAddHours,
+                     onEditShift: onEditShift, onEditNote: onEditNote)
+    }
+}
+
+private struct HoursDayView: View {
+    @ObservedObject var store: TimesheetStore
+    let day: LedgerDay
+    let onAddHours: (Date) -> Void
+    let onEditShift: (Shift) -> Void
+    let onEditNote: (LedgerDay) -> Void
+
+    var body: some View {
+        let document = store.document
+        let calendar = document.calendar
+        let date = day.start(in: calendar)
+        let report = date.map { TimeMath.report(document, period: .day, containing: $0) }
+        let note = document.dailyNote(for: day)
+        List {
+            if let report {
+                Section {
+                    LabeledContent("Hours worked",
+                                   value: ViewFormat.worked(report.workedMinutes,
+                                                            pendingBreakMinutes: report.pendingBreakMinutes))
+                    LabeledContent("Estimated wages", value: ViewFormat.money(report.earnedCents))
+                } footer: {
+                    EstimateNotes(report: report)
+                }
+            }
+            if let date, let report {
+                Section("Work intervals") {
+                    ForEach(report.slices) { slice in
+                        Button { onEditShift(slice.shift) } label: {
+                            HStack {
+                                WorkIntervalRow(slice: slice, calendar: calendar)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .foregroundStyle(.tertiary)
+                                    .accessibilityHidden(true)
                             }
                         }
+                        .accessibilityHint("Opens the shift editor")
                     }
+                    Button { onAddHours(date) } label: { Label("Add hours", systemImage: "plus") }
                 }
             }
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Month total").font(.caption).foregroundStyle(Theme.secondary)
-                    Text(ViewFormat.worked(monthReport.workedMinutes, pendingBreakMinutes: monthReport.pendingBreakMinutes)).font(.headline.monospacedDigit())
+            Section("Daily note") {
+                if let note {
+                    Text(note.text)
                 }
-                Spacer()
-                Text(ViewFormat.money(monthReport.earnedCents)).font(.title3.bold()).foregroundStyle(Theme.accent)
-            }.padding(14).background(Theme.panel, in: RoundedRectangle(cornerRadius: 12))
-            allocationNotice(monthReport)
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(formatted(selectedDate, .dateTime.weekday(.wide).month(.abbreviated).day())).font(.headline)
-                    Text("\(ViewFormat.worked(dayReport.workedMinutes, pendingBreakMinutes: dayReport.pendingBreakMinutes)) · \(ViewFormat.money(dayReport.earnedCents))")
-                        .font(.subheadline).foregroundStyle(Theme.secondary)
+                Button { onEditNote(day) } label: {
+                    Label(note == nil ? "Add daily note" : "Edit daily note", systemImage: "square.and.pencil")
                 }
-                Spacer()
-                Button { addShift(selectedDate) } label: { Label("Add", systemImage: "plus") }.buttonStyle(.bordered)
-            }
-            VStack(spacing: 0) {
-                if dayReport.rows.isEmpty {
-                    Text("No shifts on this date").font(.subheadline).foregroundStyle(Theme.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(16)
-                }
-                ForEach(dayReport.slices) { slice in
-                    shiftRow(slice)
-                    if slice.id != dayReport.slices.last?.id { Divider().padding(.leading, 12) }
-                }
-            }.background(Theme.panel, in: RoundedRectangle(cornerRadius: 14))
-            allocationNotice(dayReport)
-            if let note {
-                Text(note.text).frame(maxWidth: .infinity, alignment: .leading)
-            }
-            Button { noteRoute = NoteRoute(day: day) } label: {
-                Label(note == nil ? "Add daily note" : "Edit daily note", systemImage: "note.text")
-            }.buttonStyle(.bordered)
-            Button("Jump to today") { selectedDate = Date() }.font(.subheadline.weight(.semibold))
-        }
-    }
-
-    private func calendarDate(_ day: Int, in month: Date) -> Date? {
-        var components = calendar.dateComponents([.year, .month], from: month)
-        components.day = day
-        guard let date = calendar.date(from: components), calendar.component(.day, from: date) == day else {
-            return nil
-        }
-        return date
-    }
-
-    private func calendarCell(_ date: Date, minutes: Int, hasPendingBreak: Bool, hasNote: Bool) -> some View {
-        let chosen = calendar.isDate(date, inSameDayAs: selectedDate)
-        let today = calendar.isDateInToday(date)
-        return Button { selectedDate = date } label: {
-            VStack(spacing: 3) {
-                HStack(spacing: 2) {
-                    Text(formatted(date, .dateTime.day())).font(.subheadline.weight(chosen || today ? .bold : .medium))
-                    if hasNote { Circle().frame(width: 4, height: 4) }
-                }
-                Text(minutes == 0 ? "–" : (hasPendingBreak ? "≤" : "") + compactDuration(minutes))
-                    .font(.system(size: 9, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.7)
-            }
-            .foregroundStyle(chosen ? Theme.background : (minutes > 0 || today ? Theme.accent : Theme.secondary))
-            .frame(maxWidth: .infinity, minHeight: 46)
-            .background(chosen ? Theme.accent : (minutes > 0 ? Theme.elevated : Color.clear), in: RoundedRectangle(cornerRadius: 9))
-        }.buttonStyle(.plain)
-        .accessibilityLabel("\(formatted(date, .dateTime.weekday(.wide).month(.wide).day().year())), \(ViewFormat.worked(minutes, pendingBreakMinutes: hasPendingBreak ? 1 : 0))\(hasNote ? ", daily note" : "")")
-        .accessibilityAddTraits(chosen ? [.isSelected] : [])
-    }
-
-    private func compactDuration(_ minutes: Int) -> String {
-        if minutes % 60 == 0 { return "\(minutes / 60)h" }
-        if minutes < 60 { return "\(minutes)m" }
-        return "\(minutes / 60):\(String(format: "%02d", minutes % 60))"
-    }
-
-    private var reportsScreen: some View {
-        let report = currentReport
-        let dayGroups = Dictionary(grouping: report.slices, by: \.day)
-        let daysWorked = dayGroups.values.filter { slices in slices.contains { $0.workedMinutes > 0 } }.count
-        return VStack(alignment: .leading, spacing: 15) {
-            Picker("Report period", selection: $reportPeriod) {
-                ForEach(ReportPeriod.allCases) { period in Text(period.rawValue).tag(period) }
-            }.pickerStyle(.segmented)
-            if reportPeriod != .all {
-                rangeSelector(title: rangeTitle(report.range), previous: { moveReport(-1) }, next: { moveReport(1) })
-            }
-            if reportPeriod == .payPeriod && settings.payPeriodAnchor == nil {
-                Text("Default two-week cycle. Set your employer's pay-period start in Settings.")
-                    .font(.footnote).foregroundStyle(Theme.secondary)
-            }
-            summary(report)
-            TintedCard {
-                VStack(spacing: 12) {
-                    detailLine("Regular time", ViewFormat.duration(report.regularMinutes))
-                    detailLine("Overtime", ViewFormat.duration(report.overtimeMinutes))
-                    detailLine("Days with recorded work", "\(daysWorked)")
-                    detailLine("Shift records", "\(report.shiftCount)")
-                    Divider()
-                    detailLine("Additional compensation", ViewFormat.money(report.financial.additionalCompensationCents))
-                    detailLine("Reimbursable expenses", ViewFormat.money(report.financial.reimbursableExpensesCents))
-                    detailLine("Non-reimbursable expenses", ViewFormat.money(report.financial.nonReimbursableExpensesCents))
-                    detailLine("Payments received", ViewFormat.money(report.receivedCents))
-                }
-            }
-            Button { showFinancialLedger = true } label: {
-                Label("Financial ledger", systemImage: "list.bullet")
-            }.buttonStyle(.bordered)
-            Button { prepareCSV() } label: {
-                Label(reportPeriod == .all ? "Export all records as CSV" : "Export CSV", systemImage: "square.and.arrow.up").font(.headline)
-                    .frame(maxWidth: .infinity).padding(.vertical, 13)
-                    .foregroundStyle(Theme.background).background(Theme.accent, in: RoundedRectangle(cornerRadius: 13))
-            }.buttonStyle(.plain)
-            Text("Recorded shifts").font(.headline)
-            if report.rows.isEmpty {
-                Text("No shifts in this period").font(.subheadline).foregroundStyle(Theme.secondary)
-            } else {
-                LazyVStack(spacing: 0) {
-                    ForEach(dayGroups.keys.sorted(), id: \.self) { day in
-                        dayGroup(day, slices: dayGroups[day] ?? [], allowsAdding: false)
-                        Divider().padding(.leading, 12)
-                    }
-                }.background(Theme.panel, in: RoundedRectangle(cornerRadius: 16))
             }
         }
+        .ledgerList()
+        .navigationTitle(ViewFormat.day(day, calendar: calendar))
+        .navigationBarTitleDisplayMode(.inline)
     }
+}
 
-    private func moveReport(_ direction: Int) {
-        let r = currentReport.range
-        if direction > 0 { reportDate = r.end }
-        else { reportDate = calendar.date(byAdding: .day, value: -1, to: r.start) ?? r.start }
-    }
+private struct WorkIntervalRow: View {
+    let slice: ShiftSlice
+    let calendar: Calendar
 
-    private func prepareCSV() {
-        store.refreshFromDisk()
-        guard store.isReady else { return }
-        let report = currentReport
-        exportFile = CSVReportFile(contents: TimeMath.csvReport(store.document, report: report))
-        let startDay = LedgerDay(containing: report.range.start, calendar: calendar)
-        exportName = reportPeriod == .all ? "SplitHours-all-records" : "SplitHours-\(startDay.isoDate)"
-        isExporting = true
-    }
-
-    private func formatted(_ date: Date, _ style: Date.FormatStyle) -> String {
-        var style = style
-        style.calendar = calendar
-        style.timeZone = calendar.timeZone
-        return date.formatted(style)
-    }
-
-    private func rangeTitle(_ range: DateInterval) -> String {
-        let last = calendar.date(byAdding: .day, value: -1, to: range.end) ?? range.start
-        if calendar.isDate(range.start, inSameDayAs: last) { return formatted(range.start, .dateTime.month(.abbreviated).day().year()) }
-        return "\(formatted(range.start, .dateTime.month(.abbreviated).day())) – \(formatted(last, .dateTime.month(.abbreviated).day().year()))"
-    }
-
-    private func rangeSelector(title: String, previous: @escaping () -> Void, next: @escaping () -> Void) -> some View {
-        HStack(spacing: 8) {
-            Button(action: previous) { Image(systemName: "chevron.left").frame(width: 44, height: 44) }.accessibilityLabel("Previous period")
-            Spacer(minLength: 0)
-            Text(title).font(.subheadline.weight(.semibold)).multilineTextAlignment(.center)
-            Spacer(minLength: 0)
-            Button(action: next) { Image(systemName: "chevron.right").frame(width: 44, height: 44) }.accessibilityLabel("Next period")
-        }.background(Theme.panel, in: RoundedRectangle(cornerRadius: 13))
-    }
-
-    private func summary(_ report: PeriodTotals) -> some View {
-        TintedCard {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("HOURS WORKED").font(.caption2.bold()).tracking(0.7).foregroundStyle(Theme.secondary)
-                        Text(ViewFormat.worked(report.workedMinutes, pendingBreakMinutes: report.pendingBreakMinutes)).font(.system(.title, design: .rounded, weight: .bold)).monospacedDigit()
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                    VStack(alignment: .trailing, spacing: 5) {
-                        Text("EST. WAGES").font(.caption2.bold()).tracking(0.7).foregroundStyle(Theme.secondary)
-                        Text(ViewFormat.money(report.earnedCents)).font(.system(.title2, design: .rounded, weight: .bold)).foregroundStyle(Theme.accent).monospacedDigit()
-                    }.frame(maxWidth: .infinity, alignment: .trailing)
-                }
-                Divider()
-                HStack {
-                    Text("\(report.shiftCount) shifts · \(ViewFormat.duration(report.overtimeMinutes)) OT")
-                    Spacer()
-                    Text("Before taxes")
-                }.font(.caption).foregroundStyle(Theme.secondary)
-                detailLine(report.period == .all ? "All-time balance" : "Period balance",
-                           ViewFormat.money(report.outstandingCents)).font(.subheadline)
-                if report.period != .all {
-                    Text("Wages are rounded per report. Use All for the ledger balance.")
-                        .font(.footnote).foregroundStyle(Theme.secondary)
-                }
-                allocationNotice(report)
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(ViewFormat.interval(slice.start, slice.end, calendar: calendar))
+                .foregroundStyle(.primary)
+            Text(ViewFormat.worked(slice.workedMinutes, pendingBreakMinutes: slice.pendingBreakMinutes))
+                .foregroundStyle(.secondary)
+            if slice.shift.start < slice.start {
+                Text("Continued from previous day").foregroundStyle(.secondary)
+            }
+            if slice.shift.end > slice.end {
+                Text("Continues on next day").foregroundStyle(.secondary)
             }
         }
+        .font(.subheadline)
+        .accessibilityElement(children: .combine)
     }
+}
 
-    private func detailLine(_ label: String, _ value: String) -> some View {
-        HStack { Text(label).foregroundStyle(Theme.secondary); Spacer(); Text(value).monospacedDigit().fontWeight(.medium) }
-    }
+private struct EstimateNotes: View {
+    let report: PeriodTotals
 
-    @ViewBuilder
-    private func allocationNotice(_ report: PeriodTotals) -> some View {
-        if report.pendingBreakMinutes > 0 {
-            Text("Up to \(report.pendingBreakMinutes) unpaid minutes are pending because an imported break has no times. Hours, estimated wages and the balance may be overstated until you enter the break times.")
-                .font(.footnote).foregroundStyle(Theme.secondary)
-        }
-        if report.usesLegacyRates {
-            Text("Includes shifts estimated using the default rate saved in an older ledger.")
-                .font(.footnote).foregroundStyle(Theme.secondary)
-        }
-        if report.hasUnresolvedOvertime {
-            Text("Some overtime is pending until the imported break times are entered.")
-                .font(.footnote).foregroundStyle(Theme.secondary)
-        }
-    }
-
-    private func dayGroup(_ date: Date, slices: [ShiftSlice], allowsAdding: Bool) -> some View {
-        let minutes = slices.reduce(0) { $0 + $1.workedMinutes }
-        let pending = slices.reduce(0) { $0 + $1.pendingBreakMinutes }
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 9) {
-                Text(formatted(date, .dateTime.weekday(.abbreviated).month(.abbreviated).day()))
-                    .font(.subheadline.weight(.semibold))
-                Spacer(minLength: 4)
-                Text(ViewFormat.worked(minutes, pendingBreakMinutes: pending))
-                    .font(.subheadline.monospacedDigit().weight(.medium))
-                    .foregroundStyle(minutes > 0 ? Theme.accent : Theme.secondary)
-                if allowsAdding {
-                    Button { addShift(date) } label: { Image(systemName: "plus.circle").font(.title3).frame(width: 44, height: 44) }
-                        .accessibilityLabel("Add shift on \(formatted(date, .dateTime.weekday(.wide).month(.wide).day().year()))")
+    var body: some View {
+        if report.pendingBreakMinutes > 0 || report.usesLegacyRates || report.hasUnresolvedOvertime {
+            VStack(alignment: .leading, spacing: 4) {
+                if report.pendingBreakMinutes > 0 {
+                    Text("Up to \(report.pendingBreakMinutes) unpaid minutes await break times. Hours and wages may be overstated.")
                 }
-            }.padding(.leading, 13).padding(.trailing, allowsAdding ? 3 : 13).frame(minHeight: 46)
-            ForEach(slices) { shiftRow($0) }
-        }
-    }
-
-    private func shiftRow(_ slice: ShiftSlice) -> some View {
-        let shift = slice.shift
-        let details = [
-            shift.start < slice.start ? "Continued shift" : (shift.end > slice.end ? "Overnight shift" : ""),
-            slice.pendingBreakMinutes > 0 ? "Break time pending" :
-                (slice.unpaidBreakMinutes > 0 ? "\(slice.unpaidBreakMinutes)m break" : ""),
-            shift.notes
-        ].filter { !$0.isEmpty }.joined(separator: " · ")
-        return Button {
-            editorRoute = EditorRoute(existingShift: shift, date: shift.start)
-        } label: {
-            HStack(spacing: 9) {
-                RoundedRectangle(cornerRadius: 2).fill(Theme.accent).frame(width: 3, height: 26)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("\(formatted(slice.start, .dateTime.hour().minute())) – \(formatted(slice.end, .dateTime.hour().minute()))")
-                        .font(.subheadline.weight(.medium)).foregroundStyle(Theme.foreground)
-                    if !details.isEmpty {
-                        Text(details).font(.caption).foregroundStyle(Theme.secondary).lineLimit(2)
-                    }
+                if report.usesLegacyRates {
+                    Text("Includes shifts estimated at a legacy rate.")
                 }
-                Spacer(minLength: 4)
-                Text(ViewFormat.worked(slice.workedMinutes, pendingBreakMinutes: slice.pendingBreakMinutes))
-                    .font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary)
-                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(Theme.secondary)
-            }.padding(.horizontal, 13).padding(.vertical, 11).frame(minHeight: 44).contentShape(Rectangle())
-        }.buttonStyle(.plain)
+                if report.hasUnresolvedOvertime {
+                    Text("Some overtime awaits imported break times.")
+                }
+            }
+        }
     }
 }

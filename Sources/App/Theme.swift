@@ -3,11 +3,8 @@ import SwiftUI
 // Original, muted dark palette; no external fonts or image assets.
 enum Theme {
     static let background = Color(red: 0.060, green: 0.081, blue: 0.113)
-    static let panel = Color(red: 0.115, green: 0.146, blue: 0.187)
-    static let elevated = Color(red: 0.156, green: 0.192, blue: 0.233)
     static let accent = Color(red: 0.51, green: 0.79, blue: 0.71)
     static let secondary = Color(red: 0.64, green: 0.71, blue: 0.77)
-    static let foreground = Color(red: 0.91, green: 0.95, blue: 0.97)
 }
 
 enum ViewFormat {
@@ -17,6 +14,26 @@ enum ViewFormat {
     static func worked(_ minutes: Int, pendingBreakMinutes: Int) -> String {
         pendingBreakMinutes > 0 ? "Up to \(duration(minutes))" : duration(minutes)
     }
+    static func date(_ date: Date, _ format: Date.FormatStyle, calendar: Calendar) -> String {
+        var format = format
+        format.calendar = calendar
+        format.timeZone = calendar.timeZone
+        return date.formatted(format)
+    }
+
+    static func day(_ day: LedgerDay, calendar: Calendar) -> String {
+        guard let start = day.start(in: calendar) else { return day.isoDate }
+        return date(start, .dateTime.weekday(.abbreviated).month(.abbreviated).day().year(), calendar: calendar)
+    }
+
+    static func interval(_ start: Date, _ end: Date, calendar: Calendar) -> String {
+        let clock = Date.FormatStyle.dateTime.hour().minute()
+        let zone = calendar.timeZone
+        let showOffsets = zone.secondsFromGMT(for: start) != zone.secondsFromGMT(for: end)
+        let format = showOffsets ? clock.timeZone(.iso8601(.short)) : clock
+        return "\(date(start, format, calendar: calendar)) – \(date(end, format, calendar: calendar))"
+    }
+
     static func money(_ cents: Int) -> String {
         let value = Decimal(cents) / 100
         let formatter = NumberFormatter()
@@ -42,13 +59,11 @@ enum ViewFormat {
     }
 }
 
-struct TintedCard<Content: View>: View {
-    let content: Content
-    init(@ViewBuilder content: () -> Content) { self.content = content() }
-    var body: some View {
-        content
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.panel, in: RoundedRectangle(cornerRadius: 19, style: .continuous))
+extension View {
+    func ledgerList() -> some View {
+        self
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(Theme.background)
     }
 }

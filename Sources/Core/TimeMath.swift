@@ -11,6 +11,15 @@ public struct ShiftSlice: Equatable, Identifiable {
     public let pendingBreakMinutes: Int
 }
 
+public struct HoursDay: Identifiable, Equatable {
+    public let day: LedgerDay
+    public let slices: [ShiftSlice]
+    public let note: DailyNote?
+    public var id: LedgerDay { day }
+    public var workedMinutes: Int { slices.reduce(0) { $0 + $1.workedMinutes } }
+    public var pendingBreakMinutes: Int { slices.reduce(0) { $0 + $1.pendingBreakMinutes } }
+}
+
 public struct DayTotals: Equatable {
     public let date: Date
     public let slices: [ShiftSlice]
@@ -185,6 +194,18 @@ public enum TimeMath {
         return nil
     }
 
+    /// Use the chosen end clock time on the following day. A clock time in
+    /// a daylight-saving gap requires an explicit correction in the editor.
+    static func overnightEnd(start: Date, end: Date, calendar: Calendar) -> Date? {
+        let clock = calendar.dateComponents([.hour, .minute, .second, .nanosecond], from: end)
+        guard let hour = clock.hour, let minute = clock.minute, let second = clock.second,
+              let nextDay = calendar.dateInterval(of: .day, for: start)?.end,
+              let nextEnd = calendar.date(bySettingHour: hour, minute: minute, second: second, of: nextDay,
+                                          matchingPolicy: .strict, repeatedTimePolicy: .first),
+              calendar.isDate(nextEnd, inSameDayAs: nextDay) else { return nil }
+        return nextEnd.addingTimeInterval(Double(clock.nanosecond ?? 0) / 1_000_000_000)
+    }
+
     // Move by nominal Gregorian dates, including dates skipped by a time-zone change.
     static func dayBoundary(_ days: Int, from date: Date, calendar: Calendar) -> Date {
         var components = calendar.dateComponents([.year, .month, .day], from: date)
@@ -216,6 +237,23 @@ public enum TimeMath {
             day = calendar.dateInterval(of: .day, for: day)!.end
         }
         return WeekTotals(days: days, report: report)
+    }
+
+    /// Includes dates with only a note. An overnight shift contributes a slice
+    /// to each day while every slice still points to the same saved shift.
+    public static func hoursHistory(_ document: TimesheetDocument) -> [HoursDay] {
+        let calendar = document.calendar
+        var byDay: [LedgerDay: [ShiftSlice]] = [:]
+        for shift in document.shifts.sorted(by: { $0.start < $1.start }) {
+            for slice in slices(for: shift, calendar: calendar) {
+                let day = LedgerDay(containing: slice.day, calendar: calendar)
+                byDay[day, default: []].append(slice)
+            }
+        }
+        let notes = Dictionary(document.dailyNotes.map { ($0.day, $0) },
+                               uniquingKeysWith: { first, _ in first })
+        let days = Set(byDay.keys).union(notes.keys).sorted(by: >)
+        return days.map { HoursDay(day: $0, slices: byDay[$0] ?? [], note: notes[$0]) }
     }
 
     private static func slices(for shift: Shift, calendar: Calendar) -> [ShiftSlice] {

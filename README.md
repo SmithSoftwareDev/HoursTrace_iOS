@@ -1,14 +1,16 @@
 # SplitHours Native
 
-SplitHours is an offline SwiftUI work ledger for iPhone. Phase 3 is a development candidate. Xcode compilation, signing, and physical iPhone acceptance are required before using it for paid work.
+SplitHours is an offline SwiftUI work ledger for iPhone. Phase 4 is a development candidate. Xcode compilation, signing, and physical iPhone acceptance are required before using it for paid work.
 
 ## Work ledger
 
-- Enter dates and times manually for each shift. Add multiple shifts on the same day and record unpaid breaks with their own start and end times.
-- View hours and estimated wages by day, week, two-week cycle, month, or all records. The two-week anchor, default USD hourly rate, Sunday or Monday workweek start, and optional 1.5× weekly overtime remain configurable in Settings.
-- Add or edit a daily note in Calendar. The note belongs to the date and can be opened after its shifts are deleted.
-- Open **Reports → Financial ledger** to add, edit, or delete payments, additional compensation, and reimbursable or non-reimbursable expenses.
-- Export the selected report as CSV. Select **All** to export every shift, break, note, and transaction. Export JSON from **Settings & Backup** for a complete, restorable copy.
+- **Overview** shows week, month, and all-time hours and financial totals. Use **Add hours** or **Add transaction** from the same screen. The all-time outstanding balance stays visible while you browse a period.
+- **Hours** lists days from newest to oldest with work intervals, daily hours, and notes. Tap a day to edit its shifts or note. Use the calendar button to open a date with no entries yet. A note stays in Hours after the last shift on its date is deleted.
+- **Payments & Expenses** lists dated transactions. Use **+** to add a payment, additional compensation, reimbursable expense, or non-reimbursable expense. Tap an entry to edit or delete it.
+
+To enter work, tap **Add hours**, set the start and end, and add an unpaid break with its own times if needed. The form shows the applied hourly rate and accepts an optional shift note. For overnight work, select the following date or use **Move end to next day** when offered. **Save & Add Another** keeps the editor open for another interval. Historical rates can be deliberately changed from an existing shift.
+
+Open the gear in **Overview** for the default rate, workweek settings, the ledger time zone, and the data tools. **Export JSON backup** saves a restorable copy. **Export all records as CSV** saves every shift, break, note, and transaction regardless of the selected Overview period.
 
 ## Install and build on your macOS Sequoia MacBook
 
@@ -52,7 +54,7 @@ The authoritative working file is automatically saved under the **app's local Do
 
 `UIFileSharingEnabled` and `LSSupportsOpeningDocumentsInPlace` are configured to make the Documents directory visible in Files, where supported. Never edit `timesheet.json` in Files while SplitHours is running: the app rejects unexpected external modifications to prevent overwriting your edits.
 
-Use **Settings & Backup → Export JSON backup** to save a separate copy to Files. Selecting `iCloud Drive` allows Apple's system services to sync that copy. This is **manual**, not automatic iCloud backup. Selecting `On My iPhone` avoids iCloud entirely. No backup is automatically sent to a server.
+Use **Settings → Export JSON backup** to save a separate copy to Files. Select iCloud Drive in Files to place a manual backup there. Select On My iPhone to keep the copy on the device.
 
 **Important:** Back up frequently and before app deletion/reinstallation. A single local app container is not a substitute for a separate backup.
 
@@ -61,7 +63,7 @@ Use **Settings & Backup → Export JSON backup** to save a separate copy to File
 - Shifts must generally be 1 minute through 24 hours, measured to the nearest minute. Adjacent shifts are allowed. Unpaid breaks must fall within the shift and cannot overlap.
 - Calendar reports split elapsed work and timed breaks at local midnight. One Friday 10 PM–Saturday 2 AM shift contributes two hours to each day. The same allocation carries through workweek, month, and year boundaries and uses actual elapsed time on daylight-saving days.
 - The ledger saves its IANA time zone at creation or legacy upgrade. It uses that zone for entry, calendar boundaries, reports, and exports. Travel leaves historical allocations in the saved zone. Daily notes and financial transactions keep their recorded civil dates.
-- Each shift saves the rate applicable when it is recorded. The default rate applies to new entries. Existing shifts can be repriced by explicitly setting a historical rate in the shift editor. Weekly overtime uses the rate saved on each affected shift. Each report rounds wages once. Use the **All** report for the authoritative balance.
+- Each shift saves the rate applicable when it is recorded. The default rate applies to new entries. Existing shifts can be repriced by explicitly setting a historical rate in the shift editor. Weekly overtime uses the rate saved on each affected shift. Each report rounds wages once. Use the **All time** balance for the authoritative balance.
 - Outstanding balance is wages plus additional compensation and reimbursable expenses, minus received payments. Non-reimbursable expenses are shown separately. A negative balance records an overpayment.
 
 ## Upgrading from Native v0.2
@@ -85,7 +87,7 @@ First open upgrades schema 1 or 2 to schema 3 and preserves any existing recover
 
 The app source contains no URLSession, networking, WebView, analytics SDKs, advertising ID use, accounts, or telemetry. The privacy manifest declares no tracking or collection by the app. Apple's own installation, signing, and optional iCloud Drive operations are outside the application's code and may involve network services.
 
-MIT-licensed original code. This project borrows functional requirements but does not copy proprietary code or design assets from Shift & Hours Tracker: Pay Log.
+MIT-licensed original code and assets.
 
 ## Repository development
 

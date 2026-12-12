@@ -28,6 +28,7 @@ struct DailyNoteEditor: View {
                     Button("Delete note", role: .destructive) { confirmDeletion = true }
                 }
             }
+            .ledgerList()
             .navigationTitle("Daily note")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -60,57 +61,44 @@ struct DailyNoteEditor: View {
 }
 
 struct FinancialLedgerView: View {
-    @ObservedObject var store: TimesheetStore
-    let defaultDay: LedgerDay
-    @Environment(\.dismiss) private var dismiss
-    @State private var editor: Editor?
-
-    private struct Editor: Identifiable {
-        let id = UUID()
-        let transaction: FinancialTransaction?
-    }
+    let document: TimesheetDocument
+    let onEdit: (FinancialTransaction) -> Void
 
     var body: some View {
-        NavigationStack {
-            List {
-                if store.document.transactions.isEmpty {
-                    Text("No transactions recorded").foregroundStyle(.secondary)
-                }
-                ForEach(store.document.transactions.sorted { $0.day > $1.day }) { transaction in
-                    Button {
-                        editor = Editor(transaction: transaction)
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(transaction.description).foregroundStyle(Theme.foreground)
-                                Text("\(transaction.day.isoDate) · \(transaction.category.label)")
-                                    .font(.caption).foregroundStyle(Theme.secondary)
+        let byDay = Dictionary(grouping: document.transactions, by: \.day)
+        List {
+            if byDay.isEmpty {
+                ContentUnavailableView("No transactions", systemImage: "dollarsign.circle",
+                                       description: Text("Add a payment, additional compensation, or an expense."))
+            }
+            ForEach(byDay.keys.sorted(by: >), id: \.self) { day in
+                Section(ViewFormat.day(day, calendar: document.calendar)) {
+                    ForEach((byDay[day] ?? []).reversed()) { transaction in
+                        Button { onEdit(transaction) } label: {
+                            LabeledContent {
+                                Text(ViewFormat.money(transaction.amountCents)).monospacedDigit()
+                            } label: {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(transaction.description).foregroundStyle(.primary)
+                                    Text(transaction.category.label)
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                }
                             }
-                            Spacer()
-                            Text(ViewFormat.money(transaction.amountCents)).monospacedDigit()
+                            .accessibilityElement(children: .combine)
                         }
+                        .accessibilityHint("Opens the transaction editor")
                     }
                 }
             }
-            .navigationTitle("Financial ledger")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
-                ToolbarItem(placement: .primaryAction) {
-                    Button { editor = Editor(transaction: nil) } label: {
-                        Label("Add transaction", systemImage: "plus")
-                    }.disabled(!store.isReady)
-                }
-            }
-            .sheet(item: $editor) { route in
-                TransactionEditor(store: store, transaction: route.transaction, defaultDay: defaultDay)
-            }
         }
-        .tint(Theme.accent)
+        .ledgerList()
+        .navigationTitle("Payments & Expenses")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
-private struct TransactionEditor: View {
+struct TransactionEditor: View {
     @ObservedObject var store: TimesheetStore
     let transaction: FinancialTransaction?
     @Environment(\.dismiss) private var dismiss
@@ -149,6 +137,7 @@ private struct TransactionEditor: View {
                 }
                 TextField("Description", text: $description)
                 TextField("Amount (USD)", text: $amount).keyboardType(.decimalPad)
+                Text(balanceEffect).font(.footnote).foregroundStyle(.secondary)
                 TextField("Notes (optional)", text: $notes, axis: .vertical).lineLimit(2...6)
                 if transaction?.legacyShiftID != nil {
                     Text("Imported shift advance. The original payment date was unrecorded. Review the date.")
@@ -159,6 +148,7 @@ private struct TransactionEditor: View {
                     Button("Delete transaction", role: .destructive) { confirmDeletion = true }
                 }
             }
+            .ledgerList()
             .navigationTitle(transaction == nil ? "Add transaction" : "Edit transaction")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -172,6 +162,14 @@ private struct TransactionEditor: View {
             }
         }
         .tint(Theme.accent)
+    }
+
+    private var balanceEffect: String {
+        switch category {
+        case .paymentReceived: return "Reduces the amount owed."
+        case .additionalCompensation, .reimbursableExpense: return "Adds to the amount owed."
+        case .nonReimbursableExpense: return "Recorded separately from the amount owed."
+        }
     }
 
     private func save() {

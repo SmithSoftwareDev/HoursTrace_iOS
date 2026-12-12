@@ -119,10 +119,20 @@ final class TimesheetStore: ObservableObject {
     }
 
     func backupData() throws -> Data {
+        try JSONCodec.encode(documentForExport())
+    }
+
+    func allRecordsCSV() throws -> Data {
+        let document = try documentForExport()
+        let report = TimeMath.report(document, period: .all, containing: Date())
+        return TimeMath.csvReport(document, report: report)
+    }
+
+    private func documentForExport() throws -> TimesheetDocument {
         guard isReady else { throw TimesheetError.invalid("Local data is unavailable. Recover it before exporting.") }
         refreshFromDisk()
         guard isReady else { throw TimesheetError.invalid("Cannot export a damaged working file.") }
-        return try JSONCodec.encode(document)
+        return document
     }
 
     func restore(_ incoming: TimesheetDocument) throws {

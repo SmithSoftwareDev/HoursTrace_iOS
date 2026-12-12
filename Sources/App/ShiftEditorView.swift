@@ -3,7 +3,6 @@ import SwiftUI
 struct ShiftEditorView: View {
     @ObservedObject var store: TimesheetStore
     let existingShift: Shift?
-    let suggestedDate: Date
     private let calendar: Calendar
     @Environment(\.dismiss) private var dismiss
 
@@ -21,12 +20,10 @@ struct ShiftEditorView: View {
     init(store: TimesheetStore, existingShift: Shift?, suggestedDate: Date) {
         self.store = store
         self.existingShift = existingShift
-        self.suggestedDate = suggestedDate
         let cal = store.document.calendar
         self.calendar = cal
-        let base = cal.startOfDay(for: suggestedDate)
-        let fallbackStart = cal.date(byAdding: .hour, value: 9, to: base) ?? suggestedDate
-        let fallbackEnd = cal.date(byAdding: .hour, value: 3, to: fallbackStart) ?? suggestedDate
+        let fallbackStart = cal.date(bySettingHour: 9, minute: 0, second: 0, of: suggestedDate) ?? suggestedDate
+        let fallbackEnd = fallbackStart.addingTimeInterval(3 * 3600)
         _start = State(initialValue: existingShift?.start ?? fallbackStart)
         _end = State(initialValue: existingShift?.end ?? fallbackEnd)
         _unpaidBreaks = State(initialValue: existingShift?.unpaidBreaks ?? [])
@@ -53,12 +50,11 @@ struct ShiftEditorView: View {
                 Section {
                     dateTimePicker("Start", selection: $start)
                     dateTimePicker("End", selection: $end)
-                    HStack {
-                        Text("Worked")
-                        Spacer()
-                        Text(previewText)
-                            .foregroundStyle(Theme.accent)
-                            .fontWeight(.bold)
+                    if end <= start && calendar.isDate(start, inSameDayAs: end) {
+                        Button("Move end to next day") { moveEndToNextDay() }
+                    }
+                    LabeledContent("Worked") {
+                        Text(previewText).foregroundStyle(Theme.accent).fontWeight(.semibold)
                     }
                 } header: { Text("Shift times") } footer: {
                     Text("Times use \(calendar.timeZone.identifier). For overnight work, set End to the following date.")
@@ -122,27 +118,9 @@ struct ShiftEditorView: View {
                         }
                     }
                 }
-                Section {
-                    Button {
-                        saveShift()
-                    } label: {
-                        Label(existingShift == nil ? "Save shift" : "Save changes",
-                              systemImage: "checkmark.circle.fill")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .fontWeight(.bold)
-                    .disabled(!store.isReady)
-                    if existingShift == nil {
-                        Button { saveShift(addAnother: true) } label: {
-                            Label("Save & add another", systemImage: "plus.circle")
-                                .frame(maxWidth: .infinity)
-                        }.disabled(!store.isReady)
-                    }
-                }
             }
-            .scrollContentBackground(.hidden)
-            .background(Theme.background)
-            .navigationTitle(existingShift == nil ? "Add Shift" : "Edit Shift")
+            .ledgerList()
+            .navigationTitle(existingShift == nil ? "Add hours" : "Edit shift")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -153,11 +131,16 @@ struct ShiftEditorView: View {
                         .fontWeight(.bold)
                         .disabled(!store.isReady)
                 }
+                if existingShift == nil {
+                    ToolbarItem(placement: .bottomBar) {
+                        Button { saveShift(addAnother: true) } label: {
+                            Label("Save & Add Another", systemImage: "plus.circle")
+                        }.disabled(!store.isReady)
+                    }
+                }
             }
             .confirmationDialog("Delete this shift permanently?", isPresented: $showDeleteConfirmation) {
                 Button("Delete Shift", role: .destructive) { deleteShift() }
-            } message: {
-                Text("Your other shifts will remain saved.")
             }
         }
         .environment(\.calendar, calendar)
@@ -183,11 +166,11 @@ struct ShiftEditorView: View {
             try store.upsert(shift, replacing: existingShift)
             if addAnother {
                 let cal = calendar
-                let day = cal.startOfDay(for: shift.start)
-                // Remain on the same day, with an adjacent-time suggestion when possible.
-                let nextStart = cal.isDate(shift.end, inSameDayAs: shift.start) ? shift.end : (cal.date(byAdding: .hour, value: 9, to: day) ?? day)
+                let defaultStart = cal.date(bySettingHour: 9, minute: 0, second: 0, of: shift.start) ?? shift.start
+                // Use an adjacent start for split shifts on the same day.
+                let nextStart = cal.isDate(shift.end, inSameDayAs: shift.start) ? shift.end : defaultStart
                 start = nextStart
-                end = cal.date(byAdding: .hour, value: 3, to: nextStart) ?? nextStart
+                end = nextStart.addingTimeInterval(3 * 3600)
                 unpaidBreaks = []
                 keepsLegacyBreak = false
                 notes = ""
@@ -208,6 +191,15 @@ struct ShiftEditorView: View {
                 selection.wrappedValue = alternate
             }.buttonStyle(.borderless)
         }
+    }
+
+    private func moveEndToNextDay() {
+        guard let nextEnd = TimeMath.overnightEnd(start: start, end: end, calendar: calendar) else {
+            inlineError = "That time does not occur on the next day. Choose an end date and time."
+            return
+        }
+        end = nextEnd
+        inlineError = nil
     }
 
     private func addBreak() {
