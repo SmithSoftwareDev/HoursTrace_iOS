@@ -1,93 +1,72 @@
 import SwiftUI
 
-private enum LedgerTab: Hashable {
-    case overview, hours, finances
-}
+enum LedgerEditor: Identifiable {
+    case shift(Date, Shift?, id: UUID = UUID())
+    case note(LedgerDay, id: UUID = UUID())
+    case transaction(FinancialTransaction?, id: UUID = UUID())
 
-private enum LedgerSheet {
-    case settings
-    case shift(Date, Shift?)
-    case note(LedgerDay)
-    case transaction(FinancialTransaction?)
-}
+    var id: UUID {
+        switch self {
+        case let .shift(_, _, id), let .note(_, id), let .transaction(_, id):
+            return id
+        }
+    }
 
-private struct SheetPresentation: Identifiable {
-    let id = UUID()
-    let content: LedgerSheet
+    @MainActor @ViewBuilder
+    func view(in store: TimesheetStore) -> some View {
+        switch self {
+        case let .shift(date, shift, _):
+            ShiftEditorView(store: store, existingShift: shift, suggestedDate: date)
+        case let .note(day, _):
+            DailyNoteEditor(store: store, day: day)
+        case let .transaction(transaction, _):
+            TransactionEditor(store: store, transaction: transaction,
+                              defaultDay: LedgerDay(containing: Date(), calendar: store.document.calendar))
+        }
+    }
 }
 
 @MainActor
 struct ContentView: View {
     @ObservedObject var store: TimesheetStore
-    @State private var tab = LedgerTab.overview
-    @State private var hoursPath: [LedgerDay] = []
-    @State private var sheet: SheetPresentation?
+    @State private var period = ReportPeriod.week
+    @State private var selectedDate = Date()
+    @State private var showingSettings = false
+    @State private var editor: LedgerEditor?
 
     private var calendar: Calendar { store.document.calendar }
 
     var body: some View {
-        Group {
-            if store.isReady {
-                TabView(selection: $tab) {
-                    NavigationStack {
-                        OverviewView(document: store.document, onAddHours: { present(.shift(Date(), nil)) },
-                                     onAddTransaction: { present(.transaction(nil)) })
-                            .toolbar {
-                                ToolbarItem(placement: .topBarTrailing) { settingsButton }
-                            }
-                    }
-                    .tabItem { Label("Overview", systemImage: "list.bullet.rectangle") }
-                    .tag(LedgerTab.overview)
-
-                    NavigationStack(path: $hoursPath) {
-                        HoursHistoryView(store: store, path: $hoursPath,
-                                         onAddHours: { present(.shift($0, nil)) },
-                                         onEditShift: { present(.shift($0.start, $0)) },
-                                         onEditNote: { present(.note($0)) })
-                    }
-                    .tabItem { Label("Hours", systemImage: "clock") }
-                    .tag(LedgerTab.hours)
-
-                    NavigationStack {
-                        FinancialLedgerView(document: store.document, onEdit: { present(.transaction($0)) })
-                            .toolbar {
-                                ToolbarItem(placement: .topBarTrailing) {
-                                    Button { present(.transaction(nil)) } label: {
-                                        Label("Add transaction", systemImage: "plus")
-                                    }
-                                }
-                            }
-                    }
-                    .tabItem { Label("Payments & Expenses", systemImage: "dollarsign.circle") }
-                    .tag(LedgerTab.finances)
-                }
-            } else {
-                NavigationStack {
+        NavigationStack {
+            Group {
+                if store.isReady {
+                    HoursHomeView(document: store.document, period: $period, selectedDate: $selectedDate,
+                                  onAddHours: { editor = .shift(Date(), nil) },
+                                  onAddTransaction: { editor = .transaction(nil) })
+                } else {
                     ContentUnavailableView {
                         Label("Ledger unavailable", systemImage: "externaldrive.badge.exclamationmark")
                     } description: {
                         Text("Unlock your iPhone and retry. If needed, open Settings to restore a backup or previous local version.")
                     } actions: {
                         Button("Retry") { store.refreshFromDisk() }
-                        Button("Open Settings") { present(.settings) }.buttonStyle(.borderedProminent)
                     }
-                    .navigationTitle("SplitHours")
+                }
+            }
+            .navigationTitle("SplitHours")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showingSettings = true } label: {
+                        Label("Settings", systemImage: "gearshape")
+                    }
                 }
             }
         }
-        .sheet(item: $sheet) { presentation in
-            switch presentation.content {
-            case .settings:
-                SettingsView(store: store)
-            case let .shift(date, shift):
-                ShiftEditorView(store: store, existingShift: shift, suggestedDate: date)
-            case let .note(day):
-                DailyNoteEditor(store: store, day: day)
-            case let .transaction(transaction):
-                TransactionEditor(store: store, transaction: transaction,
-                                  defaultDay: LedgerDay(containing: Date(), calendar: calendar))
-            }
+        .sheet(isPresented: $showingSettings) {
+            SettingsView(store: store, period: $period, selectedDate: $selectedDate)
         }
+        .sheet(item: $editor) { $0.view(in: store) }
         .environment(\.calendar, calendar)
         .environment(\.timeZone, calendar.timeZone)
         .alert("Ledger error", isPresented: Binding(
@@ -99,48 +78,98 @@ struct ContentView: View {
             Text(store.errorMessage ?? "")
         }
     }
+}
 
-    private var settingsButton: some View {
-        Button { present(.settings) } label: {
-            Label("Settings and data", systemImage: "gearshape")
+private struct HoursHomeView: View {
+    let document: TimesheetDocument
+    @Binding var period: ReportPeriod
+    @Binding var selectedDate: Date
+    let onAddHours: () -> Void
+    let onAddTransaction: () -> Void
+    @ScaledMetric(relativeTo: .largeTitle) private var totalSize = 58.0
+
+    var body: some View {
+        let report = TimeMath.report(document, period: period, containing: selectedDate)
+        ScrollView {
+            VStack(spacing: 22) {
+                PeriodControls(period: $period, selectedDate: $selectedDate,
+                               range: report.range, calendar: document.calendar)
+
+                VStack(spacing: 10) {
+                    VStack(spacing: 8) {
+                        Text("Hours worked")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(Theme.secondary)
+                        if report.pendingBreakMinutes > 0 {
+                            Text("Up to")
+                                .font(.subheadline)
+                                .foregroundStyle(Theme.secondary)
+                        }
+                        Text(ViewFormat.duration(report.workedMinutes))
+                            .font(.system(size: totalSize, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(.isHeader)
+                    Text("Estimated wages \(ViewFormat.money(report.earnedCents))")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Theme.secondary)
+                    EstimateNotes(report: report)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.secondary)
+                }
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 30)
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 24))
+
+                Button(action: onAddHours) {
+                    Label("Add Hours", systemImage: "plus")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity, minHeight: 56)
+                        .padding(.horizontal, 12)
+                        .foregroundStyle(Theme.background)
+                }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.roundedRectangle(radius: 18))
+            }
+            .frame(maxWidth: 540)
+            .padding(20)
+            .frame(maxWidth: .infinity)
         }
-    }
-
-    private func present(_ content: LedgerSheet) {
-        sheet = SheetPresentation(content: content)
+        .safeAreaInset(edge: .bottom, alignment: .trailing, spacing: 0) {
+            Button(action: onAddTransaction) {
+                Image(systemName: "plus")
+                    .font(.title3.weight(.semibold))
+                    .frame(width: 48, height: 48)
+                    .background(Theme.surface, in: Circle())
+                    .overlay { Circle().strokeBorder(Theme.accent.opacity(0.3)) }
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Theme.accent)
+            .accessibilityLabel("Add transaction")
+            .accessibilityHint("Record a payment, additional compensation, or an expense")
+            .padding(.horizontal, 20)
+            .padding(.vertical, 8)
+        }
+        .background { Theme.background.ignoresSafeArea() }
     }
 }
 
-private struct OverviewView: View {
+struct ReportDetailsView: View {
     let document: TimesheetDocument
-    let onAddHours: () -> Void
-    let onAddTransaction: () -> Void
-    @State private var period = ReportPeriod.week
-    @State private var selectedDate = Date()
+    @Binding var period: ReportPeriod
+    @Binding var selectedDate: Date
 
     var body: some View {
         let allTime = TimeMath.report(document, period: .all, containing: selectedDate)
         let report = period == .all ? allTime : TimeMath.report(document, period: period, containing: selectedDate)
         List {
             Section {
-                Button(action: onAddHours) {
-                    Label("Add hours", systemImage: "plus.circle.fill")
-                }.fontWeight(.semibold)
-                Button(action: onAddTransaction) {
-                    Label("Add transaction", systemImage: "plus")
-                }
-            }
-
-            Section {
-                Picker("Summary period", selection: $period) {
-                    Text("Week").tag(ReportPeriod.week)
-                    Text("Month").tag(ReportPeriod.month)
-                    Text("All time").tag(ReportPeriod.all)
-                }
-                .pickerStyle(.segmented)
-                if period != .all {
-                    periodNavigation(report.range)
-                }
+                PeriodControls(period: $period, selectedDate: $selectedDate,
+                               range: report.range, calendar: document.calendar)
             }
 
             Section {
@@ -172,13 +201,48 @@ private struct OverviewView: View {
             }
         }
         .ledgerList()
-        .navigationTitle("Overview")
-        .onChange(of: period) { _, _ in selectedDate = Date() }
+        .navigationTitle("Summary details")
     }
 
     private func amount(_ title: String, _ cents: Int) -> some View {
         LabeledContent(title) {
             Text(ViewFormat.money(cents)).monospacedDigit()
+        }
+    }
+}
+
+private struct PeriodControls: View {
+    @Binding var period: ReportPeriod
+    @Binding var selectedDate: Date
+    let range: DateInterval
+    let calendar: Calendar
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        VStack(spacing: 4) {
+            if typeSize.isAccessibilitySize {
+                periodPicker.pickerStyle(.menu)
+            } else {
+                periodPicker.pickerStyle(.segmented)
+            }
+            if period != .all {
+                periodNavigation(range)
+            }
+        }
+    }
+
+    private var periodPicker: some View {
+        Picker("Summary period", selection: Binding(
+            get: { period },
+            set: { newPeriod in
+                guard period != newPeriod else { return }
+                selectedDate = Date()
+                period = newPeriod
+            }
+        )) {
+            Text("Week").tag(ReportPeriod.week)
+            Text("Month").tag(ReportPeriod.month)
+            Text("All time").tag(ReportPeriod.all)
         }
     }
 
@@ -204,7 +268,6 @@ private struct OverviewView: View {
     }
 
     private func periodTitle(_ range: DateInterval) -> String {
-        let calendar = document.calendar
         if period == .month {
             return ViewFormat.date(range.start, .dateTime.month(.wide).year(), calendar: calendar)
         }
@@ -216,9 +279,9 @@ private struct OverviewView: View {
 }
 
 @MainActor
-private struct HoursHistoryView: View {
+struct HoursHistoryView: View {
     @ObservedObject var store: TimesheetStore
-    @Binding var path: [LedgerDay]
+    @Binding var path: NavigationPath
     let onAddHours: (Date) -> Void
     let onEditShift: (Shift) -> Void
     let onEditNote: (LedgerDay) -> Void
@@ -259,7 +322,7 @@ private struct HoursHistoryView: View {
             }
         }
         .ledgerList()
-        .navigationTitle("Hours")
+        .navigationTitle("Hours history")
         .navigationDestination(for: LedgerDay.self) { day in
             detail(day)
         }

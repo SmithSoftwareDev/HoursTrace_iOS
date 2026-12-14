@@ -1,9 +1,9 @@
 name: Swift tests
 on:
   push:
-    paths: ['Sources/Core/**', 'Sources/App/TimesheetStore.swift', 'Sources/App/Theme.swift', 'Tests/**', 'Package.swift', '.github/workflows/swift.yml']
+    paths: ['Sources/Core/**', 'Sources/App/**', 'Tests/**', 'Package.swift', '.github/workflows/swift.yml']
   pull_request:
-    paths: ['Sources/Core/**', 'Sources/App/TimesheetStore.swift', 'Sources/App/Theme.swift', 'Tests/**', 'Package.swift', '.github/workflows/swift.yml']
+    paths: ['Sources/Core/**', 'Sources/App/**', 'Tests/**', 'Package.swift', '.github/workflows/swift.yml']
   workflow_dispatch:
 concurrency:
   group: swift-${{ github.workflow }}-${{ github.ref }}

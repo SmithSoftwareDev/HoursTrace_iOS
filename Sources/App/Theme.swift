@@ -5,6 +5,7 @@ import SwiftUI
 // Original, muted dark palette; no external fonts or image assets.
 enum Theme {
     static let background = Color(red: 0.060, green: 0.081, blue: 0.113)
+    static let surface = Color(red: 0.110, green: 0.140, blue: 0.180)
     static let accent = Color(red: 0.51, green: 0.79, blue: 0.71)
     static let secondary = Color(red: 0.64, green: 0.71, blue: 0.77)
 }

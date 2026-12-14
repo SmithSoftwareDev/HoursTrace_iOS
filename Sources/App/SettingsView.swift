@@ -4,6 +4,10 @@ import UniformTypeIdentifiers
 @MainActor
 struct SettingsView: View {
     @ObservedObject var store: TimesheetStore
+    @Binding var period: ReportPeriod
+    @Binding var selectedDate: Date
+    @State private var path = NavigationPath()
+    @State private var editor: LedgerEditor?
     @State private var revision: UUID
 
     @State private var loadedSettings: JobSettings
@@ -21,6 +25,10 @@ struct SettingsView: View {
     @State private var busy = false
     @State private var issue: String?
     @State private var inlineMessage: String?
+
+    private enum Destination: Hashable {
+        case history, finances, summary
+    }
 
     private enum ExportKind {
         case json, csv
@@ -40,8 +48,10 @@ struct SettingsView: View {
         }
     }
 
-    init(store: TimesheetStore) {
+    init(store: TimesheetStore, period: Binding<ReportPeriod>, selectedDate: Binding<Date>) {
         self.store = store
+        _period = period
+        _selectedDate = selectedDate
         _revision = State(initialValue: store.revision)
         _loadedSettings = State(initialValue: store.document.settings)
         _jobName = State(initialValue: store.document.settings.jobName)
@@ -57,10 +67,24 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             Form {
                 if busy { ProgressView("Preparing file…") }
                 if let inlineMessage { Text(inlineMessage) }
+                if store.isReady {
+                    Section("Ledger") {
+                        NavigationLink(value: Destination.history) {
+                            Label("Hours history", systemImage: "clock")
+                        }
+                        NavigationLink(value: Destination.finances) {
+                            Label("Payments & expenses", systemImage: "dollarsign.circle")
+                        }
+                        NavigationLink(value: Destination.summary) {
+                            Label("Summary details", systemImage: "list.bullet.rectangle")
+                        }
+                    }
+                    .disabled(hasChanges)
+                }
                 Section {
                     TextField("Job name", text: $jobName)
                     LabeledContent("Default rate (USD)") {
@@ -112,7 +136,7 @@ struct SettingsView: View {
                     Text("Data")
                 } footer: {
                     if hasChanges {
-                        Text("Save or discard settings changes before using Files or recovery.")
+                        Text("Save settings before opening another ledger screen or using the data tools.")
                     } else {
                         Text("Use JSON to restore a ledger. Choose On My iPhone or iCloud Drive in Files.")
                     }
@@ -130,6 +154,9 @@ struct SettingsView: View {
             }
             .disabled(busy)
             .ledgerList()
+            .navigationDestination(for: Destination.self) { destination in
+                ledgerDestination(destination)
+            }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -166,12 +193,43 @@ struct SettingsView: View {
                 Text(replacementSummary(preview.document))
             }
         }
+        .sheet(item: $editor) { $0.view(in: store) }
+        .onChange(of: store.revision) { _, _ in
+            if !hasChanges { reloadFormSettings() }
+        }
         .interactiveDismissDisabled(hasChanges || busy)
         .editorError($issue)
         .environment(\.calendar, store.document.calendar)
         .environment(\.timeZone, store.document.calendar.timeZone)
         .tint(Theme.accent)
         .preferredColorScheme(.dark)
+    }
+
+    @ViewBuilder
+    private func ledgerDestination(_ destination: Destination) -> some View {
+        if store.isReady {
+            switch destination {
+            case .history:
+                HoursHistoryView(store: store, path: $path,
+                                 onAddHours: { editor = .shift($0, nil) },
+                                 onEditShift: { editor = .shift($0.start, $0) },
+                                 onEditNote: { editor = .note($0) })
+            case .finances:
+                FinancialLedgerView(document: store.document, onEdit: { editor = .transaction($0) })
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button { editor = .transaction(nil) } label: {
+                                Label("Add transaction", systemImage: "plus")
+                            }
+                        }
+                    }
+            case .summary:
+                ReportDetailsView(document: store.document, period: $period, selectedDate: $selectedDate)
+            }
+        } else {
+            ContentUnavailableView("Ledger unavailable", systemImage: "externaldrive.badge.exclamationmark",
+                                   description: Text("Return to Settings to recover your ledger."))
+        }
     }
 
     private func replacementSummary(_ incoming: TimesheetDocument) -> String {

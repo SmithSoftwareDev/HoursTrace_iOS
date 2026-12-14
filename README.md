@@ -1,16 +1,17 @@
 # SplitHours Native
 
-SplitHours is an offline SwiftUI work ledger for iPhone. Phase 5 is a candidate for local acceptance with disposable records. Xcode compilation, signing, and physical iPhone acceptance are required before using it for paid work.
+SplitHours is an offline SwiftUI work ledger for iPhone. Phase 6 is a candidate for local acceptance with disposable records. Xcode compilation, signing, and physical iPhone acceptance are required before using it for paid work.
 
 ## Work ledger
 
-- **Overview** shows week, month, and all-time hours and financial totals. Use **Add hours** or **Add transaction** from the same screen. The all-time outstanding balance stays visible while you browse a period.
-- **Hours** lists days from newest to oldest with work intervals, daily hours, and notes. Tap a day to edit its shifts or note. Use the calendar button to open a date with no entries yet. A note stays in Hours after the last shift on its date is deleted.
-- **Payments & Expenses** lists dated transactions. Use **+** to add a payment, additional compensation, reimbursable expense, or non-reimbursable expense. Tap an entry to edit or delete it.
+- **Home** shows hours worked and estimated wages for the selected week, month, or all time. Use **Add Hours** for manual shift entry. The small plus button in the lower-right corner adds a transaction.
+- **Settings → Hours history** lists work intervals, daily totals, and notes. Tap a day to edit its shifts or note. Use the calendar button to open a date with no entries. A note stays in the history after the last shift on its date is deleted.
+- **Settings → Payments & expenses** lists dated transactions. Use **+** to add a payment, additional compensation, reimbursable expense, or non-reimbursable expense. Tap an entry to edit or delete it.
+- **Settings → Summary details** shows the full financial breakdown, including the all-time outstanding balance. Home and Summary details share their period selection.
 
 To enter work, tap **Add hours**, set the start and end, and add an unpaid break with its own times if needed. The form shows the applied hourly rate and accepts an optional shift note. For overnight work, select the following date or use **Move end to next day** when offered. **Save & Add Another** saves once and opens another interval with no duration. Set its end before saving. Cancel discards only the open draft after confirmation. Historical rates can be deliberately changed from an existing shift.
 
-Open the gear in **Overview** for the default rate, workweek settings, the ledger time zone, and the data tools. **Export JSON backup** saves a restorable copy. **Export all records as CSV** saves every shift, break, note, and transaction regardless of the selected Overview period.
+Open the gear on **Home** for the default rate, workweek settings, the ledger time zone, and the data tools. **Export JSON backup** saves a restorable copy. **Export all records as CSV** saves every shift, break, note, and transaction regardless of the selected period.
 
 ## Local acceptance on Mac and iPhone
 
