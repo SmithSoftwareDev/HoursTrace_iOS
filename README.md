@@ -61,3 +61,7 @@ MIT-licensed original code and assets.
 ## Repository development
 
 The portable Foundation package is tested with Swift 6.0 using `swift test`. GitHub Actions runs this suite on ubuntu-24.04 in the Swift 6.0 Jammy container. See [architecture and development](docs/ARCHITECTURE.md) and [agent instructions](AGENTS.md). Apple builds and iPhone tests are performed locally by the developer. Never commit personal records, backups, or signing credentials.
+
+## Public repository iPhone acceptance build
+
+The standard free macOS workflow on this branch compiles the exact Phase 6 UI candidate and packages an unsigned IPA with its SHA-256 checksum and build provenance. Signing and physical iPhone testing remain local. See [the build workflow](.github/workflows/ios-build.yml). This supersedes the previous local-compilation-only policy for unsigned builds while the repository is public.
