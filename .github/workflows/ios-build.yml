@@ -1,0 +1,107 @@
+name: Build unsigned iPhone IPA
+on:
+  push:
+    branches: [phase-6-ios-build]
+    paths: ['.github/workflows/ios-build.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ios-build-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    if: github.event.repository.private == false
+    runs-on: macos-26
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+      AUDITED_SHA: f6632e62c6c33fbc88896bd778e8b0144929865b
+    steps:
+      - name: Checkout exact audited application
+        uses: actions/checkout@v7
+        with:
+          ref: f6632e62c6c33fbc88896bd778e8b0144929865b
+          persist-credentials: false
+      - name: Verify revision and toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$AUDITED_SHA"
+          mkdir -p "$RUNNER_TEMP/splithours-artifacts"
+          test -d "$DEVELOPER_DIR"
+          xcodebuild -version
+          xcodebuild -version | grep -Fx 'Xcode 26.2'
+          xcodebuild -version | grep -Fx 'Build version 17C52'
+          xcrun --sdk iphoneos --show-sdk-version
+          xcodebuild -list -project SplitHours.xcodeproj
+      - name: Compile Release for physical iPhone
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project SplitHours.xcodeproj \
+            -scheme SplitHours \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/SplitHoursBuild" \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee "$RUNNER_TEMP/splithours-artifacts/build.log"
+      - name: Verify bundle and package unsigned IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/SplitHoursBuild/Build/Products/Release-iphoneos/SplitHours.app"
+          output="$RUNNER_TEMP/splithours-artifacts"
+          test -d "$app"
+          plutil -lint "$app/Info.plist"
+          executable="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Info.plist")"
+          test -f "$app/$executable"
+          test "$(lipo -archs "$app/$executable")" = arm64
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleSupportedPlatforms:0' "$app/Info.plist")" = iPhoneOS
+          test "$(/usr/libexec/PlistBuddy -c 'Print MinimumOSVersion' "$app/Info.plist")" = 17.0
+          test -f "$app/PrivacyInfo.xcprivacy"
+          plutil -lint "$app/PrivacyInfo.xcprivacy"
+          test ! -e "$app/embedded.mobileprovision"
+          test ! -d "$app/_CodeSignature"
+          if codesign -d "$app" >/dev/null 2>&1; then
+            echo 'Unexpected signed app; refusing to package' >&2
+            exit 1
+          fi
+          stage="$(mktemp -d "$RUNNER_TEMP/splithours-package.XXXXXX")"
+          mkdir -p "$stage/Payload"
+          ditto "$app" "$stage/Payload/SplitHours.app"
+          (cd "$stage" && zip -qry -y "$output/SplitHours-phase5-unsigned.ipa" Payload)
+          unzip -tq "$output/SplitHours-phase5-unsigned.ipa"
+          (
+            cd "$output"
+            shasum -a 256 SplitHours-phase5-unsigned.ipa > SplitHours-phase5-unsigned.ipa.sha256
+            {
+              echo "Application commit: $AUDITED_SHA"
+              echo "Workflow commit: $GITHUB_SHA"
+              xcodebuild -version
+              echo "iOS SDK: $(xcrun --sdk iphoneos --show-sdk-version)"
+              echo "Architecture: arm64"
+              echo "Signing: unsigned; local signing required"
+            } > BUILD-INFO.txt
+            cat BUILD-INFO.txt SplitHours-phase5-unsigned.ipa.sha256
+          )
+      - name: Upload unsigned acceptance artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SplitHours-phase5-unsigned
+          path: |
+            ${{ runner.temp }}/splithours-artifacts/SplitHours-phase5-unsigned.ipa
+            ${{ runner.temp }}/splithours-artifacts/SplitHours-phase5-unsigned.ipa.sha256
+            ${{ runner.temp }}/splithours-artifacts/BUILD-INFO.txt
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload compilation log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: SplitHours-ios-build-log
+          path: ${{ runner.temp }}/splithours-artifacts/build.log
+          if-no-files-found: ignore
+          retention-days: 7
