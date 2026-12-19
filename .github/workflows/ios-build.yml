@@ -1,0 +1,125 @@
+name: Build unsigned HoursTrace iPhone IPA
+on:
+  push:
+    branches: [migration/hourstrace-ios-build]
+    paths: ['.github/workflows/ios-build.yml']
+permissions:
+  contents: read
+concurrency:
+  group: ios-build-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    if: github.event.repository.private == false && github.event.repository.id == 1493601942 && github.run_attempt == 1
+    runs-on: macos-26
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+      SOURCE_SHA: 9d32c352a228f73095ec9ba2119fa39f3b2ec3ff
+    steps:
+      - name: Fetch workflow revision and its source parent
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check out the pinned application and verify toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "$SOURCE_SHA"
+          output="$RUNNER_TEMP/hourstrace-artifacts"
+          mkdir -p "$output"
+          cp .github/workflows/ios-build.yml "$output/BUILD-WORKFLOW.yml"
+          git switch --detach "$SOURCE_SHA"
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test -z "$(git status --porcelain)"
+          echo "ARTIFACT=HoursTrace-${SOURCE_SHA:0:12}-unsigned" >> "$GITHUB_ENV"
+          test "$(xcrun --sdk iphoneos --show-sdk-version)" = 26.2
+          test -d "$DEVELOPER_DIR"
+          xcodebuild -version
+          xcodebuild -version | grep -Fx 'Xcode 26.2'
+          xcodebuild -version | grep -Fx 'Build version 17C52'
+          xcrun --sdk iphoneos --show-sdk-version
+          xcodebuild -list -project SplitHours.xcodeproj
+      - name: Compile Release for physical iPhone
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project SplitHours.xcodeproj \
+            -scheme SplitHours \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/SplitHoursBuild" \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
+      - name: Verify bundle and package unsigned IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/SplitHoursBuild/Build/Products/Release-iphoneos/SplitHours.app"
+          output="$RUNNER_TEMP/hourstrace-artifacts"
+          test -d "$app"
+          plutil -lint "$app/Info.plist"
+          executable="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Info.plist")"
+          test -f "$app/$executable"
+          test "$(lipo -archs "$app/$executable")" = arm64
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleSupportedPlatforms:0' "$app/Info.plist")" = iPhoneOS
+          test "$(/usr/libexec/PlistBuddy -c 'Print MinimumOSVersion' "$app/Info.plist")" = 17.0
+          for spec in CFBundleDisplayName=HoursTrace CFBundleIdentifier=org.example.SplitHoursNative CFBundleShortVersionString=0.2.0 CFBundleVersion=2; do
+            test "$(/usr/libexec/PlistBuddy -c "Print ${spec%%=*}" "$app/Info.plist")" = "${spec#*=}"
+          done
+          test -s "$app/Assets.car"
+          test -f "$app/PrivacyInfo.xcprivacy"
+          plutil -lint "$app/PrivacyInfo.xcprivacy"
+          test ! -e "$app/embedded.mobileprovision"
+          test ! -d "$app/_CodeSignature"
+          if codesign -d "$app" >/dev/null 2>&1; then
+            echo 'Unexpected signed app; refusing to package' >&2
+            exit 1
+          fi
+          stage="$(mktemp -d "$RUNNER_TEMP/hourstrace-package.XXXXXX")"
+          mkdir -p "$stage/Payload"
+          ditto "$app" "$stage/Payload/SplitHours.app"
+          ipa="$ARTIFACT.ipa"
+          (cd "$stage" && zip -qry -y "$output/$ipa" Payload)
+          unzip -tq "$output/$ipa"
+          cp LICENSE NOTICES/MIT-SplitHours.txt "$output/"
+          git archive --format=zip --prefix="HoursTrace-$SOURCE_SHA/" -o "$output/Corresponding-Source.zip" "$SOURCE_SHA"
+          unzip -tq "$output/Corresponding-Source.zip"
+          (
+            cd "$output"
+            shasum -a 256 "$ipa" > "$ipa.sha256"
+            shasum -a 256 -c "$ipa.sha256"
+            {
+              echo "HoursTrace 0.2.0 (2) by Smith Software Development"
+              echo "Development testing only. Unsigned. Local signing required."
+              echo "License: AGPL-3.0-only. See LICENSE and MIT-SplitHours.txt."
+              echo "Corresponding Source: Corresponding-Source.zip and BUILD-WORKFLOW.yml"
+              echo "Application commit: $SOURCE_SHA"
+              echo "Workflow commit: $GITHUB_SHA"
+              echo "Source: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$SOURCE_SHA"
+              echo "Workflow: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/.github/workflows/ios-build.yml"
+              echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+              echo "Job: $GITHUB_JOB (attempt $GITHUB_RUN_ATTEMPT)"
+              echo "Configuration: Release arm64 iPhoneOS, minimum iOS 17.0"
+              echo "Bundle: org.example.SplitHoursNative"
+              xcodebuild -version
+              echo "iOS SDK: $(xcrun --sdk iphoneos --show-sdk-version)"
+              shasum -a 256 "$ipa" Corresponding-Source.zip BUILD-WORKFLOW.yml
+            } > BUILD-INFO.txt
+            cat BUILD-INFO.txt
+          )
+      - name: Upload unsigned development package
+        id: package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.ARTIFACT }}
+          path: ${{ runner.temp }}/hourstrace-artifacts/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Record ZIP digest
+        run: echo "SHA-256 ${{ steps.package.outputs.artifact-digest }}  ${{ env.ARTIFACT }}.zip" >> "$GITHUB_STEP_SUMMARY"
