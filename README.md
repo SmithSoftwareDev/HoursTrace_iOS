@@ -58,10 +58,10 @@ The app source contains no URLSession, networking, WebView, analytics SDKs, adve
 
 ## License
 
-This candidate retains the [MIT license](LICENSE). The [licensing review](docs/LICENSE_REVIEW.md) describes the outstanding provenance questions and the different license file on public main.
+HoursTrace is licensed under the [GNU Affero General Public License, version 3 only](LICENSE) (`AGPL-3.0-only`). Earlier SplitHours MIT grants remain valid. Keep the [original MIT notice](NOTICES/MIT-SplitHours.txt) with the applicable material. See [scope, owner-provided provenance and distribution obligations](docs/LICENSE_REVIEW.md).
 
 ## Repository development
 
 The canonical repository is [SmithSoftwareDev/HoursTrace_iOS](https://github.com/SmithSoftwareDev/HoursTrace_iOS). See the [migration notes](docs/MIGRATION.md) for the source baseline, retained build names and unsigned build plan.
 
-The portable Foundation package is tested with Swift 6.0 using `swift test`. GitHub Actions runs this suite on ubuntu-24.04 in the Swift 6.0 Jammy container. See [architecture and development](docs/ARCHITECTURE.md) and [agent instructions](AGENTS.md). Apple builds and iPhone tests are performed locally by the developer. Never commit personal records, backups, or signing credentials.
+The portable Foundation package is tested with Swift 6.0 using `swift test`. GitHub Actions runs this suite on ubuntu-24.04 in the Swift 6.0 Jammy container. See [architecture and development](docs/ARCHITECTURE.md) and [agent instructions](AGENTS.md). A separate development workflow may build unsigned iPhone packages with owner approval. Signing and physical iPhone tests remain local. Never commit personal records, backups, or signing credentials.

@@ -1,18 +1,25 @@
-# HoursTrace licensing review
+# HoursTrace licensing and provenance
 
-**Candidate license — MIT.** The [original license](../LICENSE) remains intact, including “Copyright (c) 2026 SplitHours contributors”, the permission notice and disclaimer. Preserve the notice in copies or substantial portions, including distribution materials for binaries. Smith Software Development is a brand here. No ownership assignment is implied. No relicensing commit takes effect on this branch.
+**SPDX-License-Identifier: AGPL-3.0-only**
 
-## Evidence and limits
+The GNU Affero General Public License, version 3 only, applies to HoursTrace as a whole, including the app, portable Swift package, tests, project materials and project assets to the extent rights apply. See the [complete license](../LICENSE). The sample notice in its appendix does not grant an option to choose a later version of the license. There is no dual-license offer or Apple distribution exception.
 
-- The eight commits through `66c455f7ded560118ea5242767dc276ab9999650` share one author identity. The [initial source](https://github.com/SmithSoftwareDev/HoursTrace_iOS/tree/5616779b447e759aa8a5784d19e06530c3512d56) already contained the MIT file, source, tests and icon. [The v0.2 notes](../CHANGES-v0.2.md) describe recovery from a v0.1 archive. Earlier documentation describes functional inspiration and original implementation. No separate contributor grant, pre-import chain of title or inventory of generated code and its source terms was found. Authorship metadata and statements of originality cannot establish those rights.
-- The only bundled graphic identified is an unlettered 1024×1024 PNG. It has no embedded attribution metadata. There are no bundled custom fonts, vendored libraries, external Swift packages or separate third-party notices in the Phase 6 tree. The app uses platform frameworks and system symbols. Apple SDK and symbol terms remain separate. No copied external implementation was identified in this focused review.
-- Swift, the container image and Xcode are build tools. [Checkout v7](https://github.com/actions/checkout/blob/v7/LICENSE) and [Upload Artifact v4](https://github.com/actions/upload-artifact/blob/v4/LICENSE) are MIT-licensed CI tools. The latter is used only by the separate Apple workflows. No action source or SDK is included in the application source tree.
-- On a different line of development, [commit 76c061e](https://github.com/SmithSoftwareDev/HoursTrace_iOS/commit/76c061e64c1b12a11dfa1376b35a4d240687677f) replaced only the Phase 3 LICENSE with AGPLv3 text. The README there still declares MIT. That change lacks the original MIT notice in LICENSE and does not establish authority or an explicit version-only designation for Phase 6. Reconcile both documents and check prior attribution before any integration or redistribution.
+## Effective revision and earlier grants
 
-## Conditions for a later decision
+The transition on the HoursTrace lineage takes effect at the commit **License HoursTrace under AGPL-3.0-only and retain the SplitHours MIT notice**, the direct child of `c46faaac91bdbd4ec94b3901683261b155bbe873` introducing [NOTICES/MIT-SplitHours.txt](../NOTICES/MIT-SplitHours.txt). Identify it in a full checkout with `git log --diff-filter=A --format=%H -- NOTICES/MIT-SplitHours.txt`.
 
-MIT permits modification, distribution and sublicensing with notice retention. An AGPL-covered combined work can preserve permissively licensed components and their notices. Previously granted MIT rights continue. Before changing the project declaration, confirm authority and provenance for the v0.1 import, subsequent contributions, any generated or externally sourced material and the icon. Record any missing permissions, attribution or separately licensed components. The owner's requested clearance remains open.
+Earlier MIT grants continue for material received under them. Preserve the complete historical copyright, permission and warranty notice with copies or substantial portions, including binary distributions. Smith Software Development is the developer brand. The historical notice is unchanged.
 
-If cleared, make a separate, dated licensing commit specifying scope and `AGPL-3.0-only`, include the complete [official FSF text](https://www.gnu.org/licenses/agpl-3.0.txt) unchanged, preserve the full existing MIT notice and align current declarations. The sample notice in the license appendix is not the project's version choice.
+On a separate lineage [76c061e](https://github.com/SmithSoftwareDev/HoursTrace_iOS/commit/76c061e64c1b12a11dfa1376b35a4d240687677f) replaced only the Phase 3 license text. Its README still described MIT. Keep both histories and reconcile the declarations and retained notice when integrating them.
 
-Review the [GNU AGPLv3](https://www.gnu.org/licenses/agpl-3.0.html) ([GNU gnulib text](https://github.com/coreutils/gnulib/blob/0744495fba5e68dbd2dcf0e3e84c88ab66d72ead/doc/agpl-3.0.texi)), especially §§4–7, 10, 12–14. Section 13 addresses remote user interaction with modified software. This offline app does not provide such a service. Source, notices and other conveyance obligations still matter for binary distribution. Before any App Store submission, review [Apple's current agreements](https://developer.apple.com/support/terms/) and applicable EULA, usage restrictions, DRM, signing, Corresponding Source delivery and any applicable Installation Information duties. No distribution exception or App Store clearance is claimed.
+## Owner-provided provenance
+
+The owner confirms that the original SplitHours application was developed exclusively through collaboration with ChatGPT and Codex, with no outside source contributors and no copied or imported third-party application implementation. The owner identifies the existing icon as original or AI-generated and authorizes this version-3-only transition. The v0.1 archive mentioned in the [historical notes](../CHANGES-v0.2.md) is an earlier project snapshot.
+
+These are owner statements. The repository review does not independently establish ownership or copyright protection for each AI-assisted element. No external Swift packages, bundled third-party libraries, custom fonts or copied external implementation were identified.
+
+## Separate terms and distribution
+
+Apple SDKs, frameworks and system symbols remain subject to their own terms. The Swift toolchain, container and Xcode are build tools. GitHub's [checkout](https://github.com/actions/checkout/blob/v7/LICENSE) and [upload-artifact](https://github.com/actions/upload-artifact/blob/v7.0.2/LICENSE) actions are separately MIT-licensed tools. Their implementations are not bundled with the app.
+
+Convey the full license and historical notice, identify the exact modified revision and provide its complete Corresponding Source, including build scripts, at no additional charge. Retain these materials alongside development packages. For any wider distribution, review source delivery and availability, any applicable Installation Information requirements and restrictions under [AGPLv3](https://www.gnu.org/licenses/agpl-3.0.html) §§4–7, 10, 12–14. The app does not offer remote interaction over a network. Review [Apple's agreements](https://developer.apple.com/support/terms/), signing, DRM and usage restrictions separately before considering App Store distribution.

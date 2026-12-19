@@ -17,7 +17,7 @@ SDK version and device support are separate. Xcode 26.4 requires macOS Tahoe 26.
 
 ## Checkout and unsigned build
 
-Install full Xcode, launch once and install iOS support. Use a clean local copy of the reviewed repository containing the candidate commit. The migration branch is local until separately approved. Cloning [the public repository](https://github.com/SmithSoftwareDev/HoursTrace_iOS) alone will not provide unpublished commits. In Terminal, from that local repository, substitute the complete reviewed SHA below. Stop on any error or mismatch.
+Install full Xcode, launch once and install iOS support. Use a clean local copy of the reviewed repository containing the candidate commit. For the published development source, use the reviewed commit on [the migration branch](https://github.com/SmithSoftwareDev/HoursTrace_iOS/tree/migration/hourstrace-agpl-v3). The default branch and build workflow commit are separate. In Terminal, from that local repository, substitute the complete reviewed SHA below. Stop on any error or mismatch.
 
 ```sh
 revision='<reviewed 40-character HoursTrace commit>'
