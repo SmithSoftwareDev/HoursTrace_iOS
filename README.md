@@ -56,7 +56,9 @@ First open upgrades schema 1 or 2 to schema 3 and preserves any existing recover
 
 The app source contains no URLSession, networking, WebView, analytics SDKs, advertising ID use, accounts, or telemetry. The privacy manifest declares no tracking or collection by the app. Apple's own installation, signing, and optional iCloud Drive operations are outside the application's code and may involve network services.
 
-MIT-licensed original code and assets.
+## License
+
+This candidate retains the [MIT license](LICENSE). The [licensing review](docs/LICENSE_REVIEW.md) describes the outstanding provenance questions and the different license file on public main.
 
 ## Repository development
 
