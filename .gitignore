@@ -16,6 +16,8 @@ previous-timesheet.json
 .pending-previous-timesheet.json
 SplitHours-backup-*.json
 SplitHours-all-records-*.csv
+HoursTrace-backup-*.json
+HoursTrace-all-records-*.csv
 *.xcarchive/
 *.p8
 *.key

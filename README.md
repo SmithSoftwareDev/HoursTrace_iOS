@@ -1,6 +1,6 @@
-# SplitHours Native
+# HoursTrace
 
-SplitHours is an offline SwiftUI work ledger for iPhone. Phase 6 is a candidate for local acceptance with disposable records. Xcode compilation, signing, and physical iPhone acceptance are required before using it for paid work.
+HoursTrace is a free, offline SwiftUI work ledger for iPhone by **Smith Software Development**. This migration candidate builds on the Phase 6 interface. Use only disposable records for acceptance. Xcode compilation, signing, and physical iPhone acceptance are required before using it for paid work.
 
 ## Work ledger
 
@@ -23,9 +23,9 @@ Run `swift test` for portable calculations, storage, the editor save paths and f
 
 The working file remains in the app’s local Documents directory as `timesheet.json`. A successful change normally keeps one previous version in `previous-timesheet.json`. Recovery replaces the whole ledger. A later save can rotate the only recovery copy. Verify a restore by reopening and checking the actual records and totals.
 
-**Before upgrading**, export JSON and move any exports saved inside the old SplitHours folder to a separate location. Phase 5 turns off public Documents sharing so Files cannot directly edit or delete the active ledger. The app requests iOS Complete Protection for its internal files. Use a device passcode. The files contain readable JSON once accessible. System backups, memory, screenshots and exported copies have separate protections.
+**Before installing over an existing ledger**, save a separate JSON backup outside the app container and verify it by restoring into an isolated test installation and comparing records and totals. Move any exports saved inside the old SplitHours folder to a separate location. An in-place upgrade requires compatible signing and the same effective app identity. A matching display name or project bundle ID alone cannot establish this. Phase 5 turns off public Documents sharing so Files cannot directly edit or delete the active ledger. The app requests iOS Complete Protection for its internal files. Use a device passcode. The files contain readable JSON once accessible. System backups, memory, screenshots and exported copies have separate protections.
 
-Use **Settings → Export JSON backup** for a complete copy in Files. Choose a separate folder under On My iPhone or choose iCloud Drive manually. CSV is for review. Neither export is password protected by SplitHours. Keep an independent, verified backup before deleting the app, changing bundle ID or restoring. Removing the app can erase its container.
+Use **Settings → Export JSON backup** for a complete copy in Files. Choose a separate folder under On My iPhone or choose iCloud Drive manually. CSV is for review. HoursTrace does not password-protect either export. Keep an independent, verified backup before deleting the app, changing bundle ID or restoring. Removing the app can erase its container.
 
 ## Calculation rules
 
@@ -46,7 +46,7 @@ First open upgrades schema 1 or 2 to schema 3 and preserves any existing recover
 ## Project layout
 
 - `Sources/Core` — Foundation models, calendar and financial calculations, CSV export, migrations, and disk persistence.
-- `Sources/App` — SwiftUI tabs, record editors, settings, backup documents, and app startup.
+- `Sources/App` — SwiftUI home, record editors, settings, backup documents, and app startup.
 - `SplitHours/Assets.xcassets` — local app icon, no network assets.
 - `SplitHours.xcodeproj` — Xcode iPhone app project.
 - `Package.swift` and `Tests` — portable Swift tests runnable without Xcode.
@@ -59,5 +59,7 @@ The app source contains no URLSession, networking, WebView, analytics SDKs, adve
 MIT-licensed original code and assets.
 
 ## Repository development
+
+The canonical repository is [SmithSoftwareDev/HoursTrace_iOS](https://github.com/SmithSoftwareDev/HoursTrace_iOS). See the [migration notes](docs/MIGRATION.md) for the source baseline, retained build names and unsigned build plan.
 
 The portable Foundation package is tested with Swift 6.0 using `swift test`. GitHub Actions runs this suite on ubuntu-24.04 in the Swift 6.0 Jammy container. See [architecture and development](docs/ARCHITECTURE.md) and [agent instructions](AGENTS.md). Apple builds and iPhone tests are performed locally by the developer. Never commit personal records, backups, or signing credentials.

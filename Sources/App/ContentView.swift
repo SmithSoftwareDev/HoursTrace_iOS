@@ -53,7 +53,7 @@ struct ContentView: View {
                     }
                 }
             }
-            .navigationTitle("SplitHours")
+            .navigationTitle("HoursTrace")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {

@@ -374,7 +374,7 @@ public enum TimesheetError: Error, Equatable, LocalizedError {
         switch self {
         case .invalid(let message): return message
         case .incompatibleBackup:
-            return "This is not a recognized SplitHours backup. The file was not imported."
+            return "HoursTrace does not recognize this backup. The file was not imported."
         }
     }
 }

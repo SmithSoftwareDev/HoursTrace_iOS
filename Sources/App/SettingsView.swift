@@ -42,8 +42,8 @@ struct SettingsView: View {
 
         func filename(for day: LedgerDay) -> String {
             switch self {
-            case .json: return "SplitHours-backup-\(day.isoDate)"
-            case .csv: return "SplitHours-all-records-\(day.isoDate)"
+            case .json: return "HoursTrace-backup-\(day.isoDate)"
+            case .csv: return "HoursTrace-all-records-\(day.isoDate)"
             }
         }
     }

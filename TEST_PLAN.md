@@ -1,4 +1,4 @@
-# Phase 6 local Mac and iPhone acceptance
+# HoursTrace local Mac and iPhone acceptance
 
 Use only disposable data in a fresh test install. Keep existing ledgers and verified backups separate. Record the exact Git commit, Mac model, macOS, Xcode, iPhone model and iOS versions.
 
@@ -17,16 +17,16 @@ SDK version and device support are separate. Xcode 26.4 requires macOS Tahoe 26.
 
 ## Checkout and unsigned build
 
-Install the full Xcode app, launch once, accept the license and install iOS support. In Terminal use a fresh directory. Check the printed SHA against the Phase 6 review report before building. Stop on any error or mismatch.
+Install full Xcode, launch once and install iOS support. Use a clean local copy of the reviewed repository containing the candidate commit. The migration branch is local until separately approved. Cloning [the public repository](https://github.com/SmithSoftwareDev/HoursTrace_iOS) alone will not provide unpublished commits. In Terminal, from that local repository, substitute the complete reviewed SHA below. Stop on any error or mismatch.
 
 ```sh
-git clone --single-branch --branch phase-6-home-screen https://github.com/SplitHoursApp/SplitHoursApp.git SplitHours-acceptance
-cd SplitHours-acceptance
-git switch --detach HEAD
-git rev-parse HEAD
+revision='<reviewed 40-character HoursTrace commit>'
+git worktree add --detach ../HoursTrace-acceptance "$revision" &&
+cd ../HoursTrace-acceptance &&
+test "$(git rev-parse HEAD)" = "$revision" && git status --short --branch
 ```
 
-If the SHA matches, continue in the same Terminal window.
+If the check succeeds and the worktree is clean, continue in the same Terminal window. The technical project, target and scheme remain SplitHours.
 
 ```sh
 sw_vers -productVersion
@@ -41,9 +41,14 @@ Adjust DEVELOPER_DIR and open the same Xcode if it has another name. If the sche
 
 ## Sign and install locally
 
-1. In **Xcode → Settings → Accounts** add your Apple Account and complete authentication locally. Select the blue project, then **Targets → SplitHours → Signing & Capabilities**. Enable automatic signing, choose your **Personal Team** where available and use a unique disposable bundle ID such as `com.yourname.SplitHoursAcceptance`. Keep signing changes local.
+1. In **Xcode → Settings → Accounts** add your Apple Account and complete authentication locally. Select the blue project, then **Targets → SplitHours → Signing & Capabilities**. Enable automatic signing, choose your **Personal Team** where available and use a unique disposable bundle ID such as `com.yourname.HoursTraceAcceptance`. Keep signing changes local.
 2. Connect and unlock the iPhone by cable. Trust the Mac, select that iPhone as the run destination, and allow Xcode to pair it. When prompted, enable **Settings → Privacy & Security → Developer Mode**, restart and confirm. If prompted to trust your developer identity, use **General → VPN & Device Management** and verify the identity first.
 3. Choose **Product → Build** and **Run**. Apple signing and first verification may require internet access. [Free provisioning](https://developer.apple.com/support/compare-memberships/) normally expires in seven days. Rebuild with the same team and bundle ID to refresh it. Back up before reinstalling. Never delete a working ledger to fix signing.
+
+## Upgrade and naming checks
+
+- [ ] Verify the home screen icon label and in-app title read **HoursTrace**. Check the proposed Files names start with `HoursTrace-backup-` and `HoursTrace-all-records-`. Restore a synthetic old-name SplitHours JSON backup. Compare record IDs, hours, rates, provenance, ledger zone, notes, transactions and totals after re-export.
+- [ ] For a separate upgrade test, install Phase 6 with a disposable identity, enter synthetic data and verify an independent JSON backup in isolation. Install the candidate over it using the same signing team, effective bundle ID and application identifier, without deleting the old app. Check relaunch, records, previous-version recovery and Files exports. A fresh install cannot validate an upgrade. Never install over real records without a separate verified backup.
 
 ## Navigation and entry
 

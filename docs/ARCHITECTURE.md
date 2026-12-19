@@ -1,4 +1,4 @@
-# SplitHours architecture
+# HoursTrace architecture
 
 The SwiftUI app and its store live in `Sources/App`. The portable package covers `Sources/Core`, the store and Foundation formatting. Apple observation and SwiftUI are conditionally compiled. There are no external dependencies. Run `swift test` with Swift 6.0 on Linux. GitHub Actions uses the Swift 6.0 Jammy container on ubuntu-24.04. Xcode, signing, and physical iPhone verification are local. [Device acceptance tests](../TEST_PLAN.md)
 
