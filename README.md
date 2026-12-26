@@ -1,92 +1,40 @@
-# SplitHours Native
+# HoursTrace
 
-SplitHours is an offline SwiftUI work ledger for iPhone. Phase 3 is a development candidate. Xcode compilation, signing, and physical iPhone acceptance are required before using it for paid work.
+HoursTrace is an offline work log for iPhone, built with SwiftUI. Record shifts and unpaid breaks, estimate wages, and keep track of payments and work expenses in one place.
 
-## Work ledger
+## Project status
 
-- Enter dates and times manually for each shift. Add multiple shifts on the same day and record unpaid breaks with their own start and end times.
-- View hours and estimated wages by day, week, two-week cycle, month, or all records. The two-week anchor, default USD hourly rate, Sunday or Monday workweek start, and optional 1.5× weekly overtime remain configurable in Settings.
-- Add or edit a daily note in Calendar. The note belongs to the date and can be opened after its shifts are deleted.
-- Open **Reports → Financial ledger** to add, edit, or delete payments, additional compensation, and reimbursable or non-reimbursable expenses.
-- Export the selected report as CSV. Select **All** to export every shift, break, note, and transaction. Export JSON from **Settings & Backup** for a complete, restorable copy.
+HoursTrace is a development candidate. Build and sign it in Xcode, then complete the [iPhone acceptance tests](TEST_PLAN.md) before relying on it for paid work.
 
-## Install and build on your macOS Sequoia MacBook
+## Features
 
-**Required:** A compatible Xcode install. Apple lists **Xcode 26.3** as supporting macOS Sequoia **15.6 or later** and iOS 26.2 device support. Your iPhone's installed iOS release must be compatible with the available Xcode; confirm `xcodebuild -version` and your iPhone version. No Xcode tools are available in the Linux build environment used to generate this project.
+- Record multiple shifts per day and log unpaid breaks with start and end times.
+- Review hours and estimated wages by day, week, two-week cycle, month, or across all records.
+- Configure hourly rates, the start of the workweek, and optional weekly overtime estimates.
+- Keep daily notes and track payments, additional compensation, and reimbursable expenses.
+- Export CSV reports and save restorable JSON backups.
 
-1. Check out the development candidate locally on the Mac.
-2. Open `SplitHours.xcodeproj` in Xcode.
-3. Select the blue **SplitHours project** → **SplitHours target** → **Signing & Capabilities**. Choose your Apple Account's development team. Change the sample bundle identifier `org.example.SplitHoursNative` to a unique identifier you control.
-4. Plug your iPhone into the Mac and **Trust** it when asked. If prompted, enable **Developer Mode** in iOS Settings → Privacy & Security, then reboot and confirm.
-5. Select your physical iPhone (not a simulator) as the run destination.
-6. In Xcode, use **Product → Build** (⌘B), then **Product → Run** (⌘R).
-7. Record any compile/signing errors exactly. A real build and device run are the remaining verification gates.
+## Build and test
 
-With a free Apple Personal Team, provisioning profiles expire after seven days and the app will periodically need to be rebuilt or reprovisioned. Export a JSON backup before uninstalling or changing the bundle identifier; uninstalling can erase the local app container.
+1. Open `SplitHours.xcodeproj` in Xcode on a Mac. The Xcode project and scheme still use the original internal name.
+2. Select the `SplitHours` scheme and configure your development team under **Signing & Capabilities**. Use a separate bundle identifier for a disposable test installation if you already have ledger data on the device.
+3. Select your iPhone as the run destination, then build and run the app.
+4. Follow the [device test plan](TEST_PLAN.md) using disposable records.
 
-### If Xcode fails
-
-From a Mac Terminal in the extracted project folder:
-
-```sh
-xcodebuild -version
-xcodebuild -list -project SplitHours.xcodeproj
-xcodebuild -project SplitHours.xcodeproj -scheme SplitHours -configuration Debug -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
-```
-
-The last command performs an unsigned generic iOS build, **not** an app installation. Running on your iPhone requires signing. Build settings may need updates for your local Mac and selected Xcode version.
-
-### Local portable tests
-
-With Swift 5.9+ installed on macOS or Debian:
+Run the portable tests with Swift 6.0:
 
 ```sh
 swift test
 ```
 
-The portable suite covers calculations, migration, CSV and JSON, and disk recovery. [Physical iPhone acceptance tests](TEST_PLAN.md) cover the Apple-specific workflows.
+See the [architecture notes](docs/ARCHITECTURE.md) for wage calculations, time-zone handling, storage, and migration from older versions.
 
-## Where records are stored
+## Privacy and backups
 
-The authoritative working file is automatically saved under the **app's local Documents directory** as `timesheet.json`. The file stays on the iPhone without requiring iCloud. A `previous-timesheet.json` snapshot is written before successful changes, as a limited recovery option. Both files are unencrypted, human-readable JSON.
+HoursTrace stores the ledger locally on your iPhone as unencrypted JSON. The app works offline without an account or automatic cloud sync.
 
-`UIFileSharingEnabled` and `LSSupportsOpeningDocumentsInPlace` are configured to make the Documents directory visible in Files, where supported. Never edit `timesheet.json` in Files while SplitHours is running: the app rejects unexpected external modifications to prevent overwriting your edits.
+Use **Settings & Backup → Export JSON backup** before uninstalling, upgrading, or changing the bundle identifier. Save the backup under **On My iPhone** or choose **iCloud Drive** to sync that copy through Apple’s services.
 
-Use **Settings & Backup → Export JSON backup** to save a separate copy to Files. Selecting `iCloud Drive` allows Apple's system services to sync that copy. This is **manual**, not automatic iCloud backup. Selecting `On My iPhone` avoids iCloud entirely. No backup is automatically sent to a server.
+## License
 
-**Important:** Back up frequently and before app deletion/reinstallation. A single local app container is not a substitute for a separate backup.
-
-## Calculation rules
-
-- Shifts must generally be 1 minute through 24 hours, measured to the nearest minute. Adjacent shifts are allowed. Unpaid breaks must fall within the shift and cannot overlap.
-- Calendar reports split elapsed work and timed breaks at local midnight. One Friday 10 PM–Saturday 2 AM shift contributes two hours to each day. The same allocation carries through workweek, month, and year boundaries and uses actual elapsed time on daylight-saving days.
-- The ledger saves its IANA time zone at creation or legacy upgrade. It uses that zone for entry, calendar boundaries, reports, and exports. Travel leaves historical allocations in the saved zone. Daily notes and financial transactions keep their recorded civil dates.
-- Each shift saves the rate applicable when it is recorded. The default rate applies to new entries. Existing shifts can be repriced by explicitly setting a historical rate in the shift editor. Weekly overtime uses the rate saved on each affected shift. Each report rounds wages once. Use the **All** report for the authoritative balance.
-- Outstanding balance is wages plus additional compensation and reimbursable expenses, minus received payments. Non-reimbursable expenses are shown separately. A negative balance records an overpayment.
-
-## Upgrading from Native v0.2
-
-Version 1 backups remain readable. Shift notes are preserved as shift annotations. Each positive shift advance becomes one independent payment, dated to the shift's start day in the import time zone because the original file did not store a payment date. Review those dates in the financial ledger.
-
-Legacy breaks retain their recorded duration. When a break's placement between days is unknown, a partial report shows worked time as an upper bound. A report containing the complete shift deducts the full break. Edit the shift and enter timed breaks to resolve daily allocation and any pending overtime.
-
-First open upgrades schema 1 or 2 to schema 3 and preserves any existing recovery snapshot. The upgrade uses the device zone and marks the old saved default as a legacy estimate for each shift. A schema 3 backup retains those assumptions, recorded rates, and every ledger record. Export a separate JSON backup before upgrading or downgrading. [Schema, migration, and export details](docs/ARCHITECTURE.md)
-
-## Project layout
-
-- `Sources/Core` — Foundation models, calendar and financial calculations, CSV export, migrations, and disk persistence.
-- `Sources/App` — SwiftUI tabs, record editors, settings, backup documents, and app startup.
-- `SplitHours/Assets.xcassets` — local app icon, no network assets.
-- `SplitHours.xcodeproj` — Xcode iPhone app project.
-- `Package.swift` and `Tests` — portable Swift tests runnable without Xcode.
-- `TEST_PLAN.md` — required iPhone acceptance procedure.
-
-## Privacy
-
-The app source contains no URLSession, networking, WebView, analytics SDKs, advertising ID use, accounts, or telemetry. The privacy manifest declares no tracking or collection by the app. Apple's own installation, signing, and optional iCloud Drive operations are outside the application's code and may involve network services.
-
-MIT-licensed original code. This project borrows functional requirements but does not copy proprietary code or design assets from Shift & Hours Tracker: Pay Log.
-
-## Repository development
-
-The portable Foundation package is tested with Swift 6.0 using `swift test`. GitHub Actions runs this suite on ubuntu-24.04 in the Swift 6.0 Jammy container. See [architecture and development](docs/ARCHITECTURE.md) and [agent instructions](AGENTS.md). Apple builds and iPhone tests are performed locally by the developer. Never commit personal records, backups, or signing credentials.
+HoursTrace is licensed under the [GNU Affero General Public License, version 3 (AGPLv3)](LICENSE).
